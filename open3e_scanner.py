@@ -1,29 +1,34 @@
 from __future__ import annotations
 
-import sys
 import binascii
 import importlib.util
 import json
 import logging
+import os
+import re
 import time
 from concurrent.futures import ThreadPoolExecutor, as_completed
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Dict, List, Optional, Tuple
 
-# WORKAROUND: Blockade von SmartHomeNG durch udsoncan.setup_logging verhindern
+# CAN/UDS-Stack. Fehlt eine Komponente, soll nicht der Import des ganzen
+# Plugins scheitern, sondern nur der Scan mit einer klaren Meldung.
+HAS_CAN_STACK = False
+_CAN_STACK_ERROR = ""
 try:
     import udsoncan
+    # WORKAROUND: Blockade von SmartHomeNG durch udsoncan.setup_logging verhindern
     udsoncan.setup_logging = lambda *args, **kwargs: None
+    import can
+    import isotp
+    from can.interfaces.socketcan import SocketcanBus
     from udsoncan.client import Client as UdsClient
-    from udsoncan.services import ReadDataByIdentifier
     from udsoncan.connections import PythonIsoTpConnection
-except ImportError:
-    pass
-
-import can
-from can.interfaces.socketcan import SocketcanBus
-import isotp
+    from udsoncan.services import ReadDataByIdentifier
+    HAS_CAN_STACK = True
+except Exception as _exc:  # ImportError, aber auch Plattformfehler (z.B. kein SocketCAN)
+    _CAN_STACK_ERROR = repr(_exc)
 
 try:
     import open3e.Open3Edatapoints
@@ -39,6 +44,14 @@ DEFAULT_LASTDID = 4000
 DEFAULT_MAX_WORKERS = 32
 DEFAULT_DELAY_MS = 20
 
+CAN_BITRATE = 250000                # wird von SocketCAN ignoriert; Bitrate setzt das Betriebssystem
+ISOTP_PARAMS: dict = {}             # optionale ISO-TP-Parameter (Standardwerte der Bibliothek)
+PROBE_P2_TIMEOUT: Optional[float] = None   # None = udsoncan-Standard
+SCAN_P2_TIMEOUT: float = 3.0
+MAX_CONSECUTIVE_TIMEOUTS = 25       # danach wird der DID-Scan einer ECU abgebrochen (0 = nie)
+PROGRESS_LOG_EVERY = 500            # Fortschrittsmeldung alle n DIDs
+
+
 @dataclass
 class EcuInfo:
     tx: int
@@ -46,7 +59,10 @@ class EcuInfo:
 
 
 class SharedCanContext:
-    """One shared SocketcanBus + can.Notifier for all probed/scanned addresses."""
+    """One shared SocketcanBus + can.Notifier for all probed/scanned addresses.
+
+    Kann als Context-Manager verwendet werden (``with SharedCanContext('can0') as ctx``).
+    """
 
     def __init__(self, channel: str):
         """Initialize shared CAN context with SocketcanBus and Notifier.
@@ -54,9 +70,19 @@ class SharedCanContext:
         Args:
             channel: CAN interface name (e.g., 'can0').
         """
-        self.bus = SocketcanBus(channel=channel, bitrate=250000)
-        self.notifier = can.Notifier(self.bus, listeners=[], timeout=1.0)
         self.channel = channel
+        self.bus = SocketcanBus(channel=channel, bitrate=CAN_BITRATE)
+        try:
+            self.notifier = can.Notifier(self.bus, listeners=[], timeout=1.0)
+        except Exception:
+            self.bus.shutdown()  # Bus nicht offen lassen, wenn der Notifier scheitert
+            raise
+
+    def __enter__(self) -> "SharedCanContext":
+        return self
+
+    def __exit__(self, exc_type, exc, tb) -> None:
+        self.close()
 
     def open_stack(self, ecutx: int, ecurx: int) -> isotp.NotifierBasedCanStack:
         """Create an ISOTP stack for communication with an ECU.
@@ -69,15 +95,16 @@ class SharedCanContext:
             isotp.NotifierBasedCanStack: Configured ISOTP stack.
         """
         tp_addr = isotp.Address(isotp.AddressingMode.Normal_11bits, txid=ecutx, rxid=ecurx)
-        stack = isotp.NotifierBasedCanStack(
-            bus=self.bus, notifier=self.notifier, address=tp_addr, params=isotp.socketcan.CyclicSendTask.get_default_params() if hasattr(isotp, "socketcan") else {}
+        return isotp.NotifierBasedCanStack(
+            bus=self.bus, notifier=self.notifier, address=tp_addr, params=dict(ISOTP_PARAMS)
         )
-        return stack
 
     def close(self) -> None:
-        """Stop the notifier and shutdown the CAN bus."""
-        self.notifier.stop()
-        self.bus.shutdown()
+        """Stop the notifier and shutdown the CAN bus (Bus wird auch bei Notifier-Fehlern geschlossen)."""
+        try:
+            self.notifier.stop()
+        finally:
+            self.bus.shutdown()
 
 
 def make_client_config(p2_timeout: Optional[float] = None) -> dict:
@@ -99,6 +126,8 @@ class Open3EScanner:
     """Spezialisierte Klasse zum Abscannen des CAN-Busses nach verfügbaren ECUs und DIDs."""
 
     SCANNER_VERSION = '0.2.0'
+
+    _ENUM_LINE = re.compile(r"^(?P<name>.*?)\s*\(\s*(?P<num>\d+)\s*\)")
 
     def __init__(self, bus: str = "can0", logger: Optional[logging.Logger] = None, write_simul_file: bool = True) -> None:
         """Initialize the Open3E scanner.
@@ -128,27 +157,18 @@ class Open3EScanner:
         Returns:
             dict: Mapping of DID numbers to descriptive names.
         """
-        dicenums = {}
-        lines = []
         self.logger.info("read DID enums ...")
         try:
-            with open(path, 'r') as file:
-                lines = file.readlines()
+            lines = Path(path).read_text(encoding="utf-8").splitlines()
         except Exception as ex:
             self.logger.warning("could not read DID enums file %s: %s", path, ex)
+            lines = []
 
+        dicenums = {}
         for line in lines:
-            line = line.strip()
-            if line:
-                parts = line.split('(')
-                if len(parts) == 2:
-                    name = parts[0].strip()
-                    num_str = parts[1].split(')')[0].strip()
-                    try:
-                        num = int(num_str)
-                        dicenums[num] = name
-                    except ValueError:
-                        self.logger.debug("could not parse '%s' as an integer", num_str)
+            m = self._ENUM_LINE.match(line.strip())
+            if m and m.group("name"):
+                dicenums[int(m.group("num"))] = m.group("name")
         self.logger.info("%d DIDs listed.", len(dicenums))
         return dicenums
 
@@ -174,9 +194,6 @@ class Open3EScanner:
         except Exception as e:
             self.logger.error("ERROR getting DID variants: %s", e)
             return {}
-        finally:
-            if module_name in sys.modules:
-                del sys.modules[module_name]
 
     def prop_str(self, iprop: int, e3_devices: dict) -> str:
         """Resolve device property ID to a human-readable name.
@@ -203,13 +220,11 @@ class Open3EScanner:
             Tuple[int, str]: (expected_length, identifier_string).
         """
         if did in data_identifiers:
-            didlen = vars(data_identifiers[did])['string_len']
-            idstr = vars(data_identifiers[did])['id']
-            return (didlen, idstr)
-        elif did in did_enums:
+            attrs = vars(data_identifiers[did])
+            return (attrs['string_len'], attrs['id'])
+        if did in did_enums:
             return (0, did_enums[did])
-        else:
-            return (0, "Unknown")
+        return (0, "Unknown")
 
     @staticmethod
     def shex(nbr: int) -> str:
@@ -225,12 +240,30 @@ class Open3EScanner:
 
     # ~~~~~~~~~~~~~~~~~~~~~~ file writers ~~~~~~~~~~~~~~~~~~~~~~
 
-    def write_devices_json(self, ecus: list, config_dir: Path) -> None:
+    @staticmethod
+    def _atomic_write(path: Path, text: str) -> None:
+        """Schreibt eine Datei atomar (erst .tmp, dann Austausch).
+
+        Ein Abbruch mitten im Schreiben hinterlässt so nie eine halbe Datei,
+        und eine vorhandene gültige Datei bleibt bis zuletzt erhalten.
+        """
+        tmp = path.with_name(path.name + ".tmp")
+        try:
+            tmp.write_text(text, encoding="utf-8")
+            os.replace(tmp, path)
+        except Exception:
+            tmp.unlink(missing_ok=True)
+            raise
+
+    def write_devices_json(self, ecus: list, config_dir: Path) -> bool:
         """Write discovered ECUs to a JSON configuration file.
 
         Args:
             ecus: List of EcuInfo objects to write.
             config_dir: Directory where devices.json will be written.
+
+        Returns:
+            bool: True bei Erfolg.
         """
         json_path = config_dir / "devices.json"
 
@@ -243,13 +276,15 @@ class Open3EScanner:
             result_dict[scob] = {'tx': scob, 'dpList': sdplist, 'prop': ecu.devprop}
 
         try:
-            with open(json_path, 'w') as json_file:
-                json.dump(result_dict, json_file, indent=2)
-            self.logger.info("[SCANNER] devices.json geschrieben mit %d Geräten", len(result_dict))
+            self._atomic_write(json_path, json.dumps(result_dict, indent=2))
         except Exception as exc:
             self.logger.error("[SCANNER] Schreiben der devices.json fehlgeschlagen: %s", exc)
+            return False
 
-    def write_simul_datafile(self, lstdids: list, cobid: int, devprop: str, config_dir: Path) -> None:
+        self.logger.info("[SCANNER] devices.json geschrieben mit %d Geräten", len(result_dict))
+        return True
+
+    def write_simul_datafile(self, lstdids: list, cobid: int, devprop: str, config_dir: Path) -> bool:
         """Write simulation data file for debugging/replay purposes.
 
         Args:
@@ -257,19 +292,27 @@ class Open3EScanner:
             cobid: CAN ID of the ECU.
             devprop: Device property string.
             config_dir: Directory where the file will be written.
+
+        Returns:
+            bool: True bei Erfolg.
         """
         filename = config_dir / ("virtdata_" + self.shex(cobid) + ".txt")
 
         self.logger.info("[SCANNER] write simulation data file %s ...", filename)
 
-        with open(filename, "w") as file:
-            file.write(f"# {hex(cobid)}:{devprop}\n")
-            for did, dlen, data in lstdids:
-                sdata = binascii.hexlify(data).decode('utf-8')
-                file.write(str(did) + " " + sdata + "\n")
-        self.logger.info("[SCANNER] writing simulation file done.")
+        lines = [f"# {hex(cobid)}:{devprop}"]
+        lines += [f"{did} {binascii.hexlify(data).decode('utf-8')}" for did, _dlen, data in lstdids]
 
-    def write_datapoints_file(self, lstdids: list, cobid: int, devprop: str, dicvariants: dict, data_identifiers: dict, did_enums: dict, config_dir: Path) -> None:
+        try:
+            self._atomic_write(filename, "\n".join(lines) + "\n")
+        except Exception as exc:
+            self.logger.error("[SCANNER] Schreiben der Simulationsdatei %s fehlgeschlagen: %s", filename, exc)
+            return False
+
+        self.logger.info("[SCANNER] writing simulation file done.")
+        return True
+
+    def write_datapoints_file(self, lstdids: list, cobid: int, devprop: str, dicvariants: dict, data_identifiers: dict, did_enums: dict, config_dir: Path) -> bool:
         """Write Python datapoints file for the discovered DIDs.
 
         Args:
@@ -280,31 +323,42 @@ class Open3EScanner:
             data_identifiers: Dictionary of known DIDs.
             did_enums: Dictionary of DID enum names.
             config_dir: Directory where the file will be written.
+
+        Returns:
+            bool: True bei Erfolg.
         """
         filename = config_dir / ("Open3Edatapoints_" + self.shex(cobid) + ".py")
-        
+
         self.logger.info("[SCANNER] write datapoints file %s ...", filename)
-        
-        with open(filename, "w") as file:
-            shead = 'from open3e.Open3Ecodecs import *\n\n'
-            shead += 'dataIdentifiers = {\n'
-            shead += '    \"name\": \"' + str(devprop) + '\",\n'
-            shead += '    \"dids\" :\n'
-            shead += '    {\n'
-            file.write(shead)
-            for did, dlen, data in lstdids:
-                sline = '        ' + str(did) + " : "
-                genlen, idstr = self.did_info(did, data_identifiers, did_enums)
-                if dlen == genlen:
-                    sline += 'None,'
-                elif (varitem := dicvariants.get(did, {}).get(dlen)):
-                    sline += varitem.getCodecString() + ','
-                else:
-                    sline += 'RawCodec(' + str(dlen) + ', \"' + idstr + '\"),'
-                file.write(sline + '\n')
-            file.write('    }\n')
-            file.write('}\n')
+
+        # json.dumps maskiert Anführungszeichen/Sonderzeichen sicher für das erzeugte Python-Literal
+        lines = [
+            'from open3e.Open3Ecodecs import *',
+            '',
+            'dataIdentifiers = {',
+            f'    "name": {json.dumps(str(devprop), ensure_ascii=False)},',
+            '    "dids" :',
+            '    {',
+        ]
+        for did, dlen, _data in lstdids:
+            genlen, idstr = self.did_info(did, data_identifiers, did_enums)
+            if dlen == genlen:
+                codec = 'None'
+            elif (varitem := dicvariants.get(did, {}).get(dlen)):
+                codec = varitem.getCodecString()
+            else:
+                codec = f'RawCodec({dlen}, {json.dumps(idstr, ensure_ascii=False)})'
+            lines.append(f'        {did} : {codec},')
+        lines += ['    }', '}', '']
+
+        try:
+            self._atomic_write(filename, "\n".join(lines))
+        except Exception as exc:
+            self.logger.error("[SCANNER] Schreiben der Datenpunktdatei %s fehlgeschlagen: %s", filename, exc)
+            return False
+
         self.logger.info("[SCANNER] writing datapoints file done.")
+        return True
 
     # ~~~~~~~~~~~~~~~~~~~~~~ scan workers ~~~~~~~~~~~~~~~~~~~~~~
 
@@ -317,14 +371,13 @@ class Open3EScanner:
             e3_devices: Dictionary containing device property mappings.
 
         Returns:
-            Optional[EcuInfo]: An EcuInfo object containing the ECU transmission ID 
+            Optional[EcuInfo]: An EcuInfo object containing the ECU transmission ID
             and resolved device property if it responds successfully; otherwise, None.
         """
-
         rx, t0 = tx + 0x10, time.monotonic()
         try:
             conn = PythonIsoTpConnection(shared.open_stack(tx, rx))
-            with UdsClient(conn, config=make_client_config()) as client:
+            with UdsClient(conn, config=make_client_config(PROBE_P2_TIMEOUT)) as client:
                 try:
                     response = client.send_request(udsoncan.Request(service=ReadDataByIdentifier, data=b"\x01\x00"))
                 except udsoncan.exceptions.TimeoutException:
@@ -350,9 +403,21 @@ class Open3EScanner:
         except Exception as e:
             self.logger.warning("[SCANNER] probe %s failed: %s", hex(tx), e)
             return None
-    
-    def scan_ecu_dids(self, shared: SharedCanContext, tx: int, startdid: int, lastdid: int, delay_ms: int = 0) -> List[Tuple[int, int, bytes]]:
+
+    def scan_ecu_dids(
+        self,
+        shared: SharedCanContext,
+        tx: int,
+        startdid: int,
+        lastdid: int,
+        delay_ms: int = 0,
+        max_consecutive_timeouts: int = MAX_CONSECUTIVE_TIMEOUTS,
+    ) -> List[Tuple[int, int, bytes]]:
         """Scan DIDs startdid..lastdid on one ECU via SocketCAN.
+
+        Antwortet eine ECU während des Scans nicht mehr (z.B. vom Bus getrennt),
+        würde der Scan sonst bis zu (lastdid-startdid+1) x p2_timeout dauern.
+        Daher wird nach ``max_consecutive_timeouts`` Timeouts in Folge abgebrochen.
 
         Args:
             shared: Shared CAN context for SocketCAN communication.
@@ -360,18 +425,22 @@ class Open3EScanner:
             startdid: Starting Data Identifier (DID).
             lastdid: Ending Data Identifier (DID).
             delay_ms: Optional pacing pause in milliseconds between requests.
+            max_consecutive_timeouts: Abbruch nach so vielen Timeouts in Folge (0 = nie abbrechen).
 
         Returns:
             List[Tuple[int, int, bytes]]: A list of tuples containing found (did, dlen, data).
         """
         rx, lstfounds = tx + 0x10, []
+        total = lastdid - startdid + 1
+        consecutive_timeouts = 0
         try:
             conn = PythonIsoTpConnection(shared.open_stack(tx, rx))
-            with UdsClient(conn, config=make_client_config(p2_timeout=3)) as client:
+            with UdsClient(conn, config=make_client_config(p2_timeout=SCAN_P2_TIMEOUT)) as client:
                 for did in range(startdid, lastdid + 1):
                     t0 = time.monotonic()
                     try:
                         response = client.send_request(udsoncan.Request(service=ReadDataByIdentifier, data=did.to_bytes(2, byteorder='big')))
+                        consecutive_timeouts = 0
                         if response.positive:
                             dlen = len(response) - 3
                             if dlen > 0:
@@ -381,10 +450,24 @@ class Open3EScanner:
                             else:
                                 self.logger.debug("[SCANNER] DID %s/%d: empty positive response, treated as not present (%.3fs)", hex(tx), did, time.monotonic() - t0)
                     except udsoncan.exceptions.NegativeResponseException:
+                        consecutive_timeouts = 0
                         self.logger.debug("[SCANNER] DID %s/%d: not present (%.3fs)", hex(tx), did, time.monotonic() - t0)
+                    except udsoncan.exceptions.TimeoutException:
+                        consecutive_timeouts += 1
+                        self.logger.debug("[SCANNER] DID %s/%d: timeout (%d in a row)", hex(tx), did, consecutive_timeouts)
+                        if max_consecutive_timeouts and consecutive_timeouts >= max_consecutive_timeouts:
+                            self.logger.warning(
+                                "[SCANNER] ECU %s: %d Timeouts in Folge bei DID %d - Scan abgebrochen (%d DIDs bisher gefunden).",
+                                hex(tx), consecutive_timeouts, did, len(lstfounds)
+                            )
+                            break
                     except Exception as e:
                         self.logger.warning("[SCANNER] DID %s/%d: error %s", hex(tx), did, e)
-                    
+
+                    done = did - startdid + 1
+                    if done % PROGRESS_LOG_EVERY == 0 and done < total:
+                        self.logger.info("[SCANNER] ECU %s: %d/%d DIDs geprüft, %d gefunden.", hex(tx), done, total, len(lstfounds))
+
                     if delay_ms > 0:
                         time.sleep(delay_ms / 1000.0)
         except Exception as e:
@@ -416,9 +499,9 @@ class Open3EScanner:
         Returns:
             List[EcuInfo]: A sorted list of EcuInfo objects representing responding ECUs.
         """
-        addrs, found = list(range(startcob, lastcob + 1)), []
+        found = []
         with ThreadPoolExecutor(max_workers=workers, thread_name_prefix="probe") as ex:
-            futures = {ex.submit(self.probe_ecu, shared, tx, e3_devices): tx for tx in addrs}
+            futures = [ex.submit(self.probe_ecu, shared, tx, e3_devices) for tx in range(startcob, lastcob + 1)]
             for fut in as_completed(futures):
                 info = fut.result()
                 if info is not None:
@@ -434,6 +517,7 @@ class Open3EScanner:
         lastdid: int,
         workers: int,
         delay_ms: int = 0,
+        max_consecutive_timeouts: int = MAX_CONSECUTIVE_TIMEOUTS,
     ) -> Dict[int, List[Tuple[int, int, bytes]]]:
         """Run DID scans across multiple ECUs concurrently via SocketCAN.
 
@@ -444,13 +528,18 @@ class Open3EScanner:
             lastdid: Ending Data Identifier (DID).
             workers: Maximum number of worker threads.
             delay_ms: Optional pacing pause in milliseconds between requests.
+            max_consecutive_timeouts: Abbruch pro ECU nach so vielen Timeouts in Folge (0 = nie).
 
         Returns:
             Dict[int, List[Tuple[int, int, bytes]]]: A dictionary mapping ECU transmission IDs to their found DIDs.
+            ECUs, deren Scan mit einer Exception endete, fehlen im Ergebnis.
         """
         results = {}
         with ThreadPoolExecutor(max_workers=workers, thread_name_prefix="didscan") as ex:
-            futures = {ex.submit(self.scan_ecu_dids, shared, e.tx, startdid, lastdid, delay_ms): e for e in ecus}
+            futures = {
+                ex.submit(self.scan_ecu_dids, shared, e.tx, startdid, lastdid, delay_ms, max_consecutive_timeouts): e
+                for e in ecus
+            }
             for fut in as_completed(futures):
                 e = futures[fut]
                 try:
@@ -461,16 +550,42 @@ class Open3EScanner:
 
     # ~~~~~~~~~~~~~~~~~~~~~~ depict ~~~~~~~~~~~~~~~~~~~~~~
 
-    def depict_system(self, config_dir: Path) -> None:
-        """Depict the system by scanning the CAN bus for active ECUs and their DIDs, 
+    def depict_system(
+        self,
+        config_dir: Path,
+        startcob: int = DEFAULT_STARTCOB,
+        lastcob: int = DEFAULT_LASTCOB,
+        startdid: int = DEFAULT_STARTDID,
+        lastdid: int = DEFAULT_LASTDID,
+        max_workers: int = DEFAULT_MAX_WORKERS,
+        delay_ms: int = DEFAULT_DELAY_MS,
+        max_consecutive_timeouts: int = MAX_CONSECUTIVE_TIMEOUTS,
+    ) -> None:
+        """Depict the system by scanning the CAN bus for active ECUs and their DIDs,
         then writing configuration and data files.
+
+        Eine bestehende Konfiguration wird nur ersetzt, wenn der Scan brauchbare
+        Ergebnisse liefert: Werden keine ECUs gefunden, bleibt alles unverändert.
+        Die devices.json wird zuletzt geschrieben und listet nur ECUs, deren
+        Datenpunktdatei erfolgreich erzeugt wurde.
 
         Args:
             config_dir: Directory path where output configuration files are stored.
+            startcob / lastcob: CAN-ID-Bereich für die ECU-Suche.
+            startdid / lastdid: DID-Bereich für den DID-Scan.
+            max_workers: Maximale Anzahl paralleler Threads.
+            delay_ms: Pause zwischen zwei DID-Anfragen in Millisekunden.
+            max_consecutive_timeouts: Abbruch des DID-Scans einer ECU nach so vielen Timeouts in Folge.
         """
+        if not HAS_CAN_STACK:
+            self.logger.error("CAN/UDS-Bibliotheken fehlen oder sind nicht ladbar (%s). Cannot depict system.", _CAN_STACK_ERROR)
+            return
         if not HAS_OPEN3E:
             self.logger.error("Open3E package is missing. Cannot depict system.")
             return
+
+        config_dir = Path(config_dir)
+        config_dir.mkdir(parents=True, exist_ok=True)
 
         t_start = time.monotonic()
         data_identifiers = dict(open3e.Open3Edatapoints.dataIdentifiers["dids"])
@@ -480,25 +595,36 @@ class Open3EScanner:
         did_enums = self.read_didenums(open3e_path / "DidEnums.txt")
         did_variants = self.get_variants_dict(open3e_path)
 
-        shared = SharedCanContext(self.bus_name)
-        try:
-            discovery_workers = min(DEFAULT_MAX_WORKERS, DEFAULT_LASTCOB - DEFAULT_STARTCOB + 1)
-            ecus = self.run_discovery(DEFAULT_STARTCOB, DEFAULT_LASTCOB, shared, discovery_workers, e3_devices)
+        with SharedCanContext(self.bus_name) as shared:
+            discovery_workers = min(max_workers, lastcob - startcob + 1)
+            ecus = self.run_discovery(startcob, lastcob, shared, discovery_workers, e3_devices)
             self.logger.info("[SCANNER] %d responding ECUs found.", len(ecus))
 
-            self.write_devices_json(ecus, config_dir=config_dir)
-            
-            did_workers = min(DEFAULT_MAX_WORKERS, max(len(ecus), 1))
-            results = self.run_did_scans(ecus, shared, DEFAULT_STARTDID, DEFAULT_LASTDID, did_workers, delay_ms=DEFAULT_DELAY_MS)
+            if not ecus:
+                self.logger.warning("[SCANNER] Keine ECU gefunden. Bestehende Konfiguration bleibt unverändert.")
+                return
 
-            for e in ecus:
-                lstdids = results.get(e.tx, [])
-                if self.write_simul_file:
-                    self.write_simul_datafile(lstdids, e.tx, e.devprop, config_dir=config_dir)
-                self.write_datapoints_file(lstdids, e.tx, e.devprop, did_variants, data_identifiers, did_enums, config_dir=config_dir)
-        
-            elapsed = time.monotonic() - t_start
-            self.logger.info("[SCANNER] depict system finalized within %ds with: ecus=%s, results=%s", int(elapsed), ecus, results)
+            did_workers = min(max_workers, len(ecus))
+            results = self.run_did_scans(ecus, shared, startdid, lastdid, did_workers,
+                                         delay_ms=delay_ms, max_consecutive_timeouts=max_consecutive_timeouts)
 
-        finally:
-            shared.close()
+        written: List[EcuInfo] = []
+        for e in ecus:
+            lstdids = results.get(e.tx)
+            if not lstdids:
+                self.logger.warning("[SCANNER] ECU %s (%s): keine DIDs gefunden, Dateien werden nicht geschrieben.", hex(e.tx), e.devprop)
+                continue
+            if self.write_simul_file:
+                self.write_simul_datafile(lstdids, e.tx, e.devprop, config_dir=config_dir)
+            if self.write_datapoints_file(lstdids, e.tx, e.devprop, did_variants, data_identifiers, did_enums, config_dir=config_dir):
+                written.append(e)
+
+        if written:
+            self.write_devices_json(written, config_dir=config_dir)
+        else:
+            self.logger.warning("[SCANNER] Keine verwertbaren Ergebnisse. devices.json bleibt unverändert.")
+
+        elapsed = time.monotonic() - t_start
+        summary = {hex(e.tx): len(results.get(e.tx, [])) for e in ecus}
+        self.logger.info("[SCANNER] depict system finalized within %ds: %d/%d ECUs geschrieben, DIDs je ECU: %s",
+                         int(elapsed), len(written), len(ecus), summary)

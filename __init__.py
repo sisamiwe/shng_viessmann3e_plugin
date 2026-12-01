@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 # vim: set encoding=utf-8 tabstop=4 softtabstop=4 shiftwidth=4 expandtab
 #########################################################################
-#  Copyright 2026-      Michael Wenzel                              
+#  Copyright 2026-            Michael Wenzel                              
 #########################################################################
 #  This file is part of SmartHomeNG.
 #  https://www.smarthomeNG.de
@@ -31,18 +31,20 @@ von Datenbezeichnern (DIDs) als auch das Schreiben von Werten auf Befehl.
 
 from __future__ import annotations
 
-import sys
 import time
 import datetime
 import json
 import importlib.util
-import subprocess
+import operator
+import threading
+from itertools import islice
 from typing import Any, Dict, List, Tuple, Callable, Optional, Union
 from pathlib import Path
 from collections import defaultdict
 
 from .open3e_client import HAS_OPEN3E, Open3EClient
 from .open3e_scanner import Open3EScanner
+from .did_log_writer import DidLogWriter
 
 from lib.model.smartplugin import SmartPlugin
 from .webif import WebInterface
@@ -51,6 +53,19 @@ from .webif import WebInterface
 """Standarddateiname der Geräte-Konfigurationsdatei."""
 DEFAULT_CONFIG_FILE: str = "devices.json"
 DEFAULT_CONFIG_VAR_SUB_PATH: str = 'plugin_data'
+
+# Vergleichsoperatoren für _filter_items()
+_NUMERIC_OPS: Dict[str, Callable[[Any, Any], bool]] = {
+    '>': operator.gt,
+    '>=': operator.ge,
+    '<': operator.lt,
+    '<=': operator.le,
+}
+_STRING_OPS: Dict[str, Callable[[str, str], bool]] = {
+    'start': str.startswith,
+    'end': str.endswith,
+    'in': lambda haystack, needle: needle in haystack,
+}
 
 
 class Viessmann3E(SmartPlugin):
@@ -64,12 +79,13 @@ class Viessmann3E(SmartPlugin):
         ALLOW_MULTIINSTANCE (bool): Flag, ob Mehrfachinstanzen erlaubt sind.
     """
 
-    PLUGIN_VERSION = '0.1.2'
+    PLUGIN_VERSION = '0.1.3'
     ALLOW_MULTIINSTANCE = False
-    
+
     DEFAULT_COB: int = 0x680
     BUS_IDENTIFICATION_DID: int = 256
     SCAN_SCHEDULER_DELAY: int = 20
+    SCAN_MAX_ATTEMPTS: int = 3  # automatische Scans, wenn keine Geräte gefunden werden
 
 
     def __init__(self, sh=None, *args, standalone: str = '', logger=None, **kwargs) -> None:
@@ -87,36 +103,34 @@ class Viessmann3E(SmartPlugin):
         self.canport = self.get_parameter_value('can_port')
         self._pause_item_path = self.get_parameter_value('pause_item')
         self.read_all_at_init = bool(self.get_parameter_value('read_all_at_init'))
- 
-        # Dependency & configuration validation
+
+        # Dependency validation: ohne open3e ist das Plugin nicht lauffähig
         if not HAS_OPEN3E:
             self.logger.error("open3e-Bibliothek nicht verfuegbar. Automatischer Installationsversuch gescheitert")
             self._init_complete = False
+            return
+
+        # State initialization
+        self._pause_item = None
+        self.clients: Dict[int, Dict[str, Any]] = {}
+        self.scanner: Optional[Open3EScanner] = None
+        self._scan_attempts: int = 0
+        self._initial_item_read_done: bool = False
+        self._filter_cache: Dict[Tuple[str, Any, str], List[Any]] = {}
+        self._poll_lock = threading.Lock()
 
         # Config Data Path
         self.config_data_path = Path(self.get_sh().get_vardir()) / DEFAULT_CONFIG_VAR_SUB_PATH / self.get_fullname()
         self.config_data_path.mkdir(parents=True, exist_ok=True)
 
-        # State initialization
-        self._pause_item = None
-        self.clients: Dict[int, Dict[str, Any]] = {}
-
-        self._update_active: bool = False
-        self._initial_item_read_done: bool = False
-        self._filter_cache: Optional[List] = None
-        self._filter_cache_key: str = ''
-        self._filter_cache_value: Any = None
-        self._filter_cache_op: str = ''
-
-        # open3e version
-        self.open3e_version: str = self.get_open3e_version()
+        # Init DidLogWriter
+        self.did_log_writer = DidLogWriter(config_data_path=self.config_data_path, logger=self.logger)
 
         # Load Devices
-        self.devices: Dict[str, Dict[str, Any]] = self.load_config()
+        self.devices: Dict[int, Dict[str, Any]] = self.load_config()
 
         # init WebIF
         self.init_webinterface(WebInterface)
-         
 
     # =========================================================================
     # PLUGIN CORE
@@ -127,6 +141,7 @@ class Viessmann3E(SmartPlugin):
 
         Liest die Konfigurationsdatei ein, verbindet mit den CAN-Geräten,
         initialisiert den zyklischen Abfrage-Scheduler und setzt das Alive-Flag.
+        Sind keine Geräte konfiguriert, wird (begrenzt oft) ein Scan eingeplant.
         """
         self.logger.dbghigh(self.translate("Methode '{method}' aufgerufen", {'method': 'run()'}))
 
@@ -146,9 +161,10 @@ class Viessmann3E(SmartPlugin):
             # Initiale Abfrage der konfigurierten DIDs
             self.poll_data()
 
-        else:
-            # setup scheduler for scan
-            next_time = self.shtime.now() + datetime.timedelta(seconds=self.SCAN_SCHEDULER_DELAY)
+        elif self._scan_attempts < self.SCAN_MAX_ATTEMPTS:
+            # Scan einplanen, Wartezeit wächst mit jedem erfolglosen Versuch
+            delay = self.SCAN_SCHEDULER_DELAY * (1 + self._scan_attempts)
+            next_time = self.shtime.now() + datetime.timedelta(seconds=delay)
             job_name = f"{self.get_fullname()}: depict_system"
 
             self.scheduler_add(
@@ -156,10 +172,15 @@ class Viessmann3E(SmartPlugin):
                 obj=self.depict_system,
                 next=next_time
             )
+        else:
+            self.logger.error(
+                f"Nach {self._scan_attempts} Scans wurden keine E3 Geräte gefunden. "
+                f"Automatische Scans werden eingestellt."
+            )
 
         if self._pause_item:
             self._pause_item(False, self.get_fullname())
-        
+
     def stop(self) -> None:
         """Stoppt das Plugin geordnet.
 
@@ -201,7 +222,7 @@ class Viessmann3E(SmartPlugin):
             self.logger.debug(f"parse_item: open3e_update_all auf {item.property.path}")
             self.add_item(item, updating=True)
             return self.update_item
-        
+
         # Attribute auslesen
         open3e_read_at_init = bool(self.get_iattr_value(item.conf, 'open3e_read_at_init'))
         open3e_read_cycle = int(self.get_iattr_value(item.conf, 'open3e_read_cycle') or 0)
@@ -218,7 +239,7 @@ class Viessmann3E(SmartPlugin):
 
         # ECU & DID verarbeiten
         raw_ecu = self.get_iattr_value(item.conf, 'open3e_ecu')
-        item_path = item.property.path 
+        item_path = item.property.path
 
         # ECU als Integer parsen (oder Fallback verwenden)
         try:
@@ -235,16 +256,13 @@ class Viessmann3E(SmartPlugin):
             self.logger.warning(f"DID '{raw_did}' definiert in {item_path} ist ungültig. Item wird übersprungen.")
             return None
 
-        # Prüfe, ob ECU unterstützt wird
+        # Prüfe, ob ECU und DID unterstützt werden
         if ecu not in self.devices:
             self.logger.warning(f"ECU {ecu} definiert in {item_path} ist nicht verfügbar. Item wird passiv gesetzt und nicht bedient.")
             item_active = False
-        else:
-            # Prüfe, ob DID von der ECU unterstützt wird (Safeguard via .get())
-            ecu_dids = self.devices[ecu].get('dids', {})
-            if did not in ecu_dids:
-                self.logger.warning(f"DID {did} definiert in {item_path} wird von ECU {ecu} nicht unterstützt. Item wird passiv gesetzt und nicht bedient.")
-                item_active = False
+        elif did not in self.devices[ecu].get('dids', {}):
+            self.logger.warning(f"DID {did} definiert in {item_path} wird von ECU {ecu} nicht unterstützt. Item wird passiv gesetzt und nicht bedient.")
+            item_active = False
 
         # Kombinierte Konfiguration erstellen
         is_read_active = open3e_read_at_init or open3e_read_cycle > 0
@@ -263,10 +281,11 @@ class Viessmann3E(SmartPlugin):
             'active': item_active
         }
 
-        self.logger.debug(f"parse_item [READ={is_read_active}, WRITE={open3e_write}]: {item.property.path} -> {item_config}")
+        self.logger.debug(f"parse_item [READ={is_read_active}, WRITE={open3e_write}]: {item_path} -> {item_config}")
 
         # Item EINMALIG registrieren
         self.add_item(item, mapping=(ecu, did), config_data_dict=item_config, updating=open3e_write)
+        self._invalidate_filter_cache()
 
         # Wenn open3e_write aktiv ist, muss update_item als Listener zurückgegeben werden
         return self.update_item if open3e_write else None
@@ -297,20 +316,23 @@ class Viessmann3E(SmartPlugin):
                     self.run()
             return
 
-        if self.alive and caller != self.get_fullname():
-            self.logger.info(f"update_item: '{item.property.path}' has been changed outside this plugin by caller '{self.callerinfo(caller, source)}'")
+        if not self.alive or caller == self.get_fullname():
+            return
 
-            # read all dids
-            open3e_update_all = self.get_iattr_value(item.conf, 'open3e_update_all')
-            if open3e_update_all:
-                self.logger.info(f"Update all Items called")
-                self.poll_all_data()
+        self.logger.info(f"update_item: '{item.property.path}' has been changed outside this plugin by caller '{self.callerinfo(caller, source)}'")
+
+        # read all dids
+        if self.get_iattr_value(item.conf, 'open3e_update_all'):
+            self.logger.info("Update all Items called")
+            self._schedule_poll_all()
+            try:
                 item(False, caller=self.get_fullname())
+            except Exception as exc:
+                self.logger.warning(f"Konnte Trigger-Item '{item.property.path}' nicht zurücksetzen: {exc}")
 
-            # write to did
-            open3e_write = self.get_iattr_value(item.conf, 'open3e_write')
-            if open3e_write:
-                self.on_item_written(item, caller=caller, source=source, dest=dest)
+        # write to did
+        if self.get_iattr_value(item.conf, 'open3e_write'):
+            self.on_item_written(item, caller=caller, source=source, dest=dest)
 
     # =========================================================================
     # ITEM VERARBEITUNG & CALLBACKS
@@ -335,6 +357,10 @@ class Viessmann3E(SmartPlugin):
         if not item_config.get("write", False):
             return
 
+        if not item_config.get("active", True):
+            self.logger.warning(f"on_item_written: Item {item.property.path} ist passiv (ECU/DID nicht verfügbar). Schreiben übersprungen.")
+            return
+
         ecu = item_config.get("ecu")
         write_did = item_config.get("did")
         sub_path = item_config.get("sub_path")
@@ -348,9 +374,11 @@ class Viessmann3E(SmartPlugin):
             self.logger.error(f"on_item_written: Kein aktiver Client fuer Geraet '{ecu}' gefunden.")
             return
 
-        # 2. Schreiben & asynchrones Nachlesen
         try:
-            target_client.write_did(did=write_did, value=new_val, sub=sub_path)
+            # write_did() meldet Fehler per Rückgabewert (False), nicht per Exception
+            if not target_client.write_did(did=write_did, value=new_val, sub=sub_path):
+                self.logger.error(f"on_item_written: Schreiben von DID {write_did} fehlgeschlagen.")
+                return
             self.logger.info(f"on_item_written: DID {write_did} erfolgreich geschrieben.")
 
             if read_after_write > 0:
@@ -358,15 +386,12 @@ class Viessmann3E(SmartPlugin):
                 job_name = f"{self.get_fullname()}: read_after_write_{ecu}_{write_did}"
                 if self.scheduler_get(job_name):
                     self.scheduler_remove(job_name)
-                
-                # Exakte Ausführungszeit als datetime berechnen
-                next_time = self.shtime.now() + datetime.timedelta(seconds=read_after_write)
 
                 self.scheduler_add(
                     name=job_name,
                     obj=self._schedule_readback,
                     value={'client': target_client, 'did': write_did},
-                    next=next_time
+                    next=self.shtime.now() + datetime.timedelta(seconds=read_after_write)
                 )
 
         except Exception as exc:
@@ -380,68 +405,84 @@ class Viessmann3E(SmartPlugin):
         except Exception as exc:
             self.logger.error(f"Fehler beim verzögerten Nachlesen von DID {did}: {exc}")
 
+    def _schedule_poll_all(self) -> None:
+        """Plant ein einmaliges Lesen aller DIDs im Scheduler ein (blockiert nicht den Item-Thread)."""
+        job_name = f"{self.get_fullname()}: poll_all_data"
+        if self.scheduler_get(job_name):
+            self.logger.debug("Ein 'Update all' ist bereits eingeplant.")
+            return
+        self.scheduler_add(
+            name=job_name,
+            obj=self.poll_all_data,
+            next=self.shtime.now() + datetime.timedelta(seconds=1)
+        )
+
     def check_non_active_items(self) -> None:
-        """Check non-active items against discovered ECUs and their supported DIDs."""
+        """Prüft passive Items gegen die gefundenen ECUs und deren unterstützte DIDs.
 
-        self.logger.info("Check check_non_active_items")
-
+        Items, deren ECU/DID nun verfügbar ist, werden aktiviert. Beim nächsten
+        Lauf werden die 'read_at_init'-Items dann erneut initial gelesen.
+        """
         non_active_items = self.get_non_active_items()
-        self.logger.info(f"{non_active_items=}")
+        self.logger.info(f"Prüfe {len(non_active_items)} passive Items gegen die gefundenen ECUs/DIDs")
 
+        changed = False
         for item in non_active_items:
             config = self.get_item_config(item)
             ecu, did = config['ecu'], config['did']
 
             if ecu not in self.devices:
                 self.logger.info(f"ECU {ecu} definiert in {item.property.path} ist nicht verfügbar. Item bleibt auf passiv gesetzt und wird nicht bedient.")
-                continue
-
-            if did not in self.devices[ecu].get('dids', {}):
+            elif did not in self.devices[ecu].get('dids', {}):
                 self.logger.info(f"DID {did} definiert in {item.property.path} wird von ECU {ecu} nicht unterstützt. Item bleibt auf passiv gesetzt und wird nicht bedient.")
             else:
-                self.logger.info(f"DID {did} definiert in {item.property.path} wird von ECU {ecu} unterstützt. Item bleibt auf aktiv gesetzt und bedient.")
+                self.logger.info(f"DID {did} definiert in {item.property.path} wird von ECU {ecu} unterstützt. Item wird auf aktiv gesetzt und bedient.")
                 config['active'] = True
-    
+                changed = True
+
+        if changed:
+            self._invalidate_filter_cache()
+            # neu aktivierte 'read_at_init'-Items beim nächsten poll_data() initial lesen
+            self._initial_item_read_done = False
+
     # =========================================================================
     # DATENABFRAGE & SCHEDULER
     # =========================================================================
 
     def poll_data(self) -> None:
-        """Zyklische Task zur Abfrage fälliger DIDs von den CAN-Geräten.
-
-        Iteriert durch das todo-Dict und fragt die DIDs bei den registrierten
-        Clients ab.
-        """
-
-        todo = self.build_read_plan()
-        read_dids = sum(len(dids) for dids in todo.values())
-
-        if read_dids == 0:
-            self.logger.info("Keine Items zum Lesen fällig.")
+        """Zyklische Task zur Abfrage fälliger DIDs von den CAN-Geräten."""
+        if not self.alive:
             return
 
-        if self._update_active:
+        # Lock ZUERST holen: build_read_plan() verbraucht Zustand (nexttime,
+        # Initial-Flag). Ein verworfener Plan würde sonst DIDs überspringen.
+        if not self._poll_lock.acquire(blocking=False):
             self.logger.warning('Triggered cyclic command read, but previous cyclic run is still active.')
             return
 
-        self.logger.info(f"Poll data for {read_dids} DIDs from {len(todo)} devices")
-        self._update_active = True
-
         try:
-            for dev_addr, did in todo.items():
-                if not did:
-                    continue
+            todo = self.build_read_plan()
+            if not todo:
+                self.logger.debug("Keine Items zum Lesen fällig.")
+                return
 
+            self.logger.debug(f"Poll data for {sum(len(d) for d in todo.values())} DIDs from {len(todo)} devices")
+
+            for dev_addr, dids in todo.items():
                 client_entry = self.clients.get(dev_addr)
                 if client_entry is None:
                     addr_str = hex(dev_addr) if isinstance(dev_addr, int) else dev_addr
                     self.logger.warning(f"Kein aktiver Client fuer Adresse {addr_str} gefunden!")
                     continue
 
-                self.logger.info(f"Lese fuer {client_entry['name']} ({len(did)} DIDs)...")
-                client_entry["client"].read_dids(did)
+                self.logger.debug(f"Lese fuer {client_entry['name']} ({len(dids)} DIDs)...")
+                try:
+                    client_entry["client"].read_dids(dids)
+                except Exception as exc:
+                    # ein defektes Gerät darf die übrigen nicht blockieren
+                    self.logger.error(f"Fehler beim Lesen von '{client_entry['name']}': {exc}")
         finally:
-            self._update_active = False
+            self._poll_lock.release()
 
     def setup_scheduler(self) -> None:
         """Erstellt oder aktualisiert den SHNG-Scheduler für die Abfrageintervalle.
@@ -450,7 +491,7 @@ class Viessmann3E(SmartPlugin):
         richtet einen passenden Scheduler-Task ein (Intervall = kürzester Zyklus / 2).
         """
         cycles = [self.get_item_config(item).get('read_cycle', 0)
-                   for item in self.get_active_cyclic_items()]
+                  for item in self.get_active_cyclic_items()]
         shortestcycle = min((c for c in cycles if c > 0), default=None)
 
         if shortestcycle is not None:
@@ -462,6 +503,9 @@ class Viessmann3E(SmartPlugin):
 
     def build_read_plan(self) -> Dict[int, List[int]]:
         """Erstellt eine Liste von DIDs, die fuer jedes Gerat gelesen werden sollen.
+
+        Aktualisiert als Seiteneffekt 'nexttime' der Items und das Initial-Flag,
+        daher nur aus poll_data() (unter _poll_lock) aufrufen.
 
         Returns:
             Dict[int, List[int]]: Dictionary mit Geräteadressen als Schlüssel und
@@ -489,8 +533,7 @@ class Viessmann3E(SmartPlugin):
 
             # Überprüfung für nicht-initialen Lauf
             if not is_init:
-                nexttime = config.get('nexttime', 0)
-                if nexttime > currenttime or read_cycle == 0:
+                if config.get('nexttime', 0) > currenttime or read_cycle == 0:
                     continue
 
             if ecu is not None and did is not None:
@@ -508,7 +551,8 @@ class Viessmann3E(SmartPlugin):
     def poll_all_data(self, ecu: Optional[int] = None) -> None:
         """Liest alle DIDs von allen oder einer spezifischen ECU."""
         if ecu is not None:
-            target_ecus = [self.clients.get(ecu)] if ecu in self.clients else []
+            entry = self.clients.get(ecu)
+            target_ecus = [entry] if entry else []
         else:
             target_ecus = list(self.clients.values())
 
@@ -518,14 +562,53 @@ class Viessmann3E(SmartPlugin):
                 try:
                     client.read_all_dids()
                 except Exception as e:
-                    self.logger.error(f"Fehler beim Pollen von ECU {ecu_data}: {e}")
+                    self.logger.error(f"Fehler beim Pollen von ECU '{ecu_data.get('name')}': {e}")
 
     # =========================================================================
     # ITEM FILTER & ABFRAGE-HELPERS
     # =========================================================================
 
+    def _invalidate_filter_cache(self) -> None:
+        """Verwirft alle gecachten Filterergebnisse (nach Änderung von Items oder Config)."""
+        self._filter_cache = {}
+
+    @staticmethod
+    def _to_number(raw: Any) -> Optional[Union[int, float]]:
+        """Wandelt einen Config-Wert sicher in int/float um (Bools und Unbrauchbares -> None)."""
+        if isinstance(raw, bool):
+            return None
+        if isinstance(raw, (int, float)):
+            return raw
+        if isinstance(raw, str):
+            try:
+                return float(raw) if '.' in raw else int(raw)
+            except ValueError:
+                return None
+        return None
+
+    @classmethod
+    def _config_matches(cls, config_data: Dict[str, Any], key: str, value: Any, op: str) -> bool:
+        """Prüft, ob ein Config-Eintrag die Filterbedingung erfüllt."""
+        if key not in config_data:
+            return False
+        raw_val = config_data[key]
+
+        num_op = _NUMERIC_OPS.get(op)
+        if num_op is not None:
+            num_val = cls._to_number(raw_val)
+            return num_val is not None and isinstance(value, (int, float)) and num_op(num_val, value)
+
+        str_op = _STRING_OPS.get(op)
+        if str_op is not None:
+            return str_op(str(raw_val), str(value))
+
+        return raw_val == value  # '=='
+
     def _filter_items(self, filter_key: str = '', filter_value: Any = None, op: str = '==') -> List[Any]:
         """Gibt eine Liste registrierter SmartHomeNG Items zurueck, gefiltert nach Config-Key und Wert.
+
+        Ergebnisse werden pro (Key, Wert, Operator) gecacht. Der Cache wird von
+        _invalidate_filter_cache() geleert. Es wird immer eine Kopie geliefert.
 
         Args:
             filter_key: Schluessel im 'config_data' Dict (z.B. 'read_cycle').
@@ -539,73 +622,18 @@ class Viessmann3E(SmartPlugin):
             return [entry['item'] for entry in self._plg_item_dict.values()]
 
         cache_key = (filter_key, filter_value, op)
-        if cache_key == (self._filter_cache_key, self._filter_cache_value, self._filter_cache_op):
-            return self._filter_cache or []
+        cached = self._filter_cache.get(cache_key)
+        if cached is None:
+            cached = [
+                entry['item'] for entry in self._plg_item_dict.values()
+                if self._config_matches(entry.get('config_data', {}), filter_key, filter_value, op)
+            ]
+            self._filter_cache[cache_key] = cached
+        return list(cached)
 
-        matching_items = []
-
-        for entry in self._plg_item_dict.values():
-            config_data = entry.get('config_data', {})
-            if filter_key not in config_data:
-                continue
-
-            raw_val = config_data[filter_key]
-
-            # ----------------------------------------------------------------------
-            # 1. Numerische Vergleiche (z.B. read_cycle > 0)
-            # ----------------------------------------------------------------------
-            if op in ('>', '>=', '<', '<='):
-                # Versuchen, den Wert sicher in int/float zu wandeln (unter Ausschluss von Bools)
-                num_val = None
-                if isinstance(raw_val, (int, float)) and not isinstance(raw_val, bool):
-                    num_val = raw_val
-                elif isinstance(raw_val, str):
-                    try:
-                        num_val = float(raw_val) if '.' in raw_val else int(raw_val)
-                    except ValueError:
-                        pass
-
-                if num_val is not None and isinstance(filter_value, (int, float)):
-                    if op == '>' and num_val > filter_value:
-                        matching_items.append(entry['item'])
-                    elif op == '>=' and num_val >= filter_value:
-                        matching_items.append(entry['item'])
-                    elif op == '<' and num_val < filter_value:
-                        matching_items.append(entry['item'])
-                    elif op == '<=' and num_val <= filter_value:
-                        matching_items.append(entry['item'])
-
-            # ----------------------------------------------------------------------
-            # 2. String-Muster-Vergleiche ('start', 'end', 'in')
-            # ----------------------------------------------------------------------
-            elif op in ('start', 'end', 'in'):
-                val_str = str(raw_val)
-                search_str = str(filter_value)
-                
-                # Falls deine Plugin-Klasse self._string_compare nutzt:
-                if hasattr(self, '_string_compare') and op in ('start', 'end'):
-                    if self._string_compare(val_str, search_str, op):
-                        matching_items.append(entry['item'])
-                else:
-                    if op == 'start' and val_str.startswith(search_str):
-                        matching_items.append(entry['item'])
-                    elif op == 'end' and val_str.endswith(search_str):
-                        matching_items.append(entry['item'])
-                    elif op == 'in' and search_str in val_str:
-                        matching_items.append(entry['item'])
-
-            # ----------------------------------------------------------------------
-            # 3. Exakter Vergleich ('==')
-            # ----------------------------------------------------------------------
-            else:
-                if raw_val == filter_value:
-                    matching_items.append(entry['item'])
-
-        self._filter_cache = matching_items
-        self._filter_cache_key = filter_key
-        self._filter_cache_value = filter_value
-        self._filter_cache_op = op
-        return matching_items
+    def _is_active(self, item) -> bool:
+        """Liefert den aktuellen 'active'-Status eines Items."""
+        return bool((self.get_item_config(item) or {}).get('active'))
 
     def get_non_active_items(self) -> list:
         return self._filter_items(filter_key="active", filter_value=False)
@@ -614,15 +642,15 @@ class Viessmann3E(SmartPlugin):
         return self._filter_items(filter_key="active", filter_value=True)
 
     def get_active_cyclic_items(self) -> list:
-        """Gibt alle Items zurueck, die fuer die zyklische Abfrage konfiguriert sind."""
-        _read_cycle_items = self._filter_items(filter_key="read_cycle", filter_value=0, op='>')
-        return list(set(_read_cycle_items) & set(self.get_active_items()))
+        """Gibt alle aktiven Items zurueck, die fuer die zyklische Abfrage konfiguriert sind."""
+        return [item for item in self._filter_items(filter_key="read_cycle", filter_value=0, op='>')
+                if self._is_active(item)]
 
     def get_active_init_items(self) -> list:
-        """Gibt alle Items zurueck, die bei Start initiert werden sollen."""
-        _init_items = self._filter_items(filter_key="read_init", filter_value=True)
-        return list(set(_init_items) & set(self.get_active_items()))
-    
+        """Gibt alle aktiven Items zurueck, die bei Start initiert werden sollen."""
+        return [item for item in self._filter_items(filter_key="read_init", filter_value=True)
+                if self._is_active(item)]
+
     # =========================================================================
     # KONFIGURATION & DATEIEN
     # =========================================================================
@@ -643,8 +671,7 @@ class Viessmann3E(SmartPlugin):
             return None
 
         try:
-            module_name = file_path.stem
-            spec = importlib.util.spec_from_file_location(module_name, file_path)
+            spec = importlib.util.spec_from_file_location(file_path.stem, file_path)
             module = importlib.util.module_from_spec(spec)
             spec.loader.exec_module(module)
         except Exception as exc:
@@ -656,43 +683,63 @@ class Viessmann3E(SmartPlugin):
             return None
         return module.dataIdentifiers
 
-    def load_devices(self, json_file: str = DEFAULT_CONFIG_FILE) -> Dict[str, Dict[str, Any]]:
+    def load_devices(self, json_file: str = DEFAULT_CONFIG_FILE) -> Dict[int, Dict[str, Any]]:
         """Liest die zentrale Geraetekonfiguration (JSON) und verknüpfte DP-Dateien.
 
         Args:
             json_file: Dateiname der Geraete-JSON (Standard: 'devices.json').
 
         Returns:
-            Dict[str, Dict[str, Any]]: Aufbereitetes Woerterbuch mit Geraete-Informationen und DIDs.
+            Dict[int, Dict[str, Any]]: Aufbereitetes Woerterbuch (Schlüssel: Geräte-ID als int)
+            mit Geraete-Informationen und DIDs.
         """
-        
         json_path = self.config_data_path / json_file
 
         if not json_path.exists():
             self.logger.debug(f"Konfigurationsdatei '{json_file}' nicht gefunden.")
             return {}
 
-        with open(json_path, "r", encoding="utf-8") as fh:
-            devices_data = json.load(fh)
+        try:
+            with open(json_path, "r", encoding="utf-8") as fh:
+                devices_data = json.load(fh)
+        except (json.JSONDecodeError, OSError) as exc:
+            self.logger.error(f"Konfigurationsdatei '{json_file}' konnte nicht geladen werden: {exc}")
+            return {}
 
-        devices: Dict[str, Dict[str, Any]] = {}
+        if not isinstance(devices_data, dict):
+            self.logger.error(f"Konfigurationsdatei '{json_file}' hat ein ungültiges Format.")
+            return {}
+
+        devices: Dict[int, Dict[str, Any]] = {}
+        dp_cache: Dict[str, Optional[Dict[str, Any]]] = {}  # jede DP-Datei nur einmal laden
 
         self.logger.info("--- Lade Gerätekonfiguration ---")
         for dev_id, dev_info in devices_data.items():
+            if not isinstance(dev_info, dict):
+                self.logger.warning(f"Ungültiger Eintrag für Gerät '{dev_id}'. Überspringe.")
+                continue
+
             dp_file = dev_info.get("dpList")
             prop = dev_info.get("prop")
             tx = dev_info.get("tx")
 
-            dp_data = self.load_datapoints(dp_file, self.config_data_path)
+            if not dp_file:
+                self.logger.warning(f"Keine 'dpList' für Gerät '{dev_id}' definiert. Überspringe.")
+                continue
+
+            if dp_file not in dp_cache:
+                dp_cache[dp_file] = self.load_datapoints(dp_file, self.config_data_path)
+            dp_data = dp_cache[dp_file]
             if not dp_data:
                 continue
 
-            dids = dp_data.get("dids", {})
             try:
                 dev_key = int(dev_id, 16)
             except ValueError:
                 self.logger.warning(f"Ungültige Geräte-ID '{dev_id}' in Konfiguration. Überspringe.")
                 continue
+
+            dids = dp_data.get("dids", {})
             devices[dev_key] = {
                 "tx": tx,
                 "prop": prop,
@@ -705,37 +752,34 @@ class Viessmann3E(SmartPlugin):
         self.logger.info("--------------------------------")
         return devices
 
-    def load_config(self) -> Dict[str, Dict[str, Any]]:
+    def load_config(self) -> Dict[int, Dict[str, Any]]:
+        """Lädt die Geräteliste und protokolliert, ob Geräte konfiguriert sind."""
         devices = self.load_devices(DEFAULT_CONFIG_FILE)
-    
+
         if not devices:
             self.logger.warning("Es sind keine E3 Geräte konfiguriert. Nach dem Start von shNG wird automatisch ein Scan durchgeführt.")
         else:
             self.logger.info(f"Es sind {len(devices)} E3 Geräte konfiguriert.")
 
         return devices
-   
+
     # =========================================================================
     # GERÄTEVERBINDUNG & DATENHANDLER
     # =========================================================================
 
     def make_update_handler(self, dev_name: str, dev_addr: int) -> Callable[[int, str, Any], None]:
         """Erstellt eine Callback-Funktion fuer Open3E-Updates.
-        
+
         Uses tuple mapping (dev_addr, did_id) for item lookup.
         """
-        
+
         def handler(did_id: int, did_name: str, value: Any) -> None:
-            # self.logger.debug(f"[{dev_name}] DID {did_id} ({did_name}) = {value!r}")
+            # DID-Log schreiben
+            self.did_log_writer.handle_did_update(did_id=did_id, value=value, ecu=dev_addr)
 
-            # O(1) lookup - returns only items for this specific (ECU, DID) combo
-            did_items = self.get_items_for_mapping(mapping=(dev_addr, did_id))
-            
-            for item in did_items:
-                config = self.get_item_config(item)
-                sub_path = config.get("sub_path")
-
-                # self.logger.debug(f"update_handler: Item {item.property.path} matched for DID {did_id}")
+            # Item Update
+            for item in self.get_items_for_mapping(mapping=(dev_addr, did_id)):
+                sub_path = self.get_item_config(item).get("sub_path")
 
                 if sub_path is not None and value is not None:
                     item_val = self._resolve_path(value, sub_path)
@@ -757,7 +801,7 @@ class Viessmann3E(SmartPlugin):
             try:
                 try:
                     tx_addr = int(dev_info["tx"], 16)
-                except (ValueError, KeyError):
+                except (ValueError, KeyError, TypeError):
                     self.logger.error(f"Ungültige TX-Adresse '{dev_info.get('tx')}' für Gerät '{dev_name}'. Überspringe.")
                     continue
                 dp_file = dev_info["dp_file"]
@@ -765,8 +809,6 @@ class Viessmann3E(SmartPlugin):
 
                 self.logger.info(f"Erstelle Client für Gerät '{dev_name}' (tx={hex(tx_addr)}, dp_file={dp_file})...")
                 client = Open3EClient(bus=self.canport, devtype=dp_full_path, e3_address=tx_addr, logger=self.logger)
-
-                self.logger.debug(f"Erstelle Callback für '{dev_name}'...")
                 client.add_callback(self.make_update_handler(dev_name, tx_addr))
 
                 self.logger.debug("Verbinde...")
@@ -785,21 +827,21 @@ class Viessmann3E(SmartPlugin):
     def disconnect_from_devices(self) -> None:
         """Trennt geordnet alle aktiven Open3E-Client-Verbindungen."""
         if not self.clients:
-            self.logger.warning("Keine aktiven Verbindungen zum Trennen gefunden.")
+            self.logger.debug("Keine aktiven Verbindungen zum Trennen gefunden.")
             return
 
-        for dev_addr, client_entry in self.clients.items():
+        for client_entry in self.clients.values():
             dev_name = client_entry["name"]
-            client = client_entry["client"]
             try:
-                client.disconnect()
+                client_entry["client"].disconnect()
                 self.logger.info(f"Verbindung zu Gerät '{dev_name}' getrennt.")
             except Exception as e:
                 self.logger.error(f"Fehler beim Trennen von '{dev_name}': {e}")
-        
+
         self.clients.clear()
 
-    def interview_all_ecus(self):
+    def interview_all_ecus(self) -> None:
+        """Liest von jeder ECU die Bus-Identifikation (DID 256) und legt sie in devices[ecu]['info'] ab."""
         for ecu in self.devices:
             target_client = self._get_client(ecu)
             if target_client is None:
@@ -857,6 +899,13 @@ class Viessmann3E(SmartPlugin):
 
         return did_int, sub_path
 
+    @staticmethod
+    def _nth_value(data: Dict[Any, Any], idx: int) -> Any:
+        """Liefert den Wert an Position ``idx`` eines Dicts, ohne eine Liste aufzubauen."""
+        if idx < 0:
+            return None
+        return next(islice(data.values(), idx, None), None)
+
     def _resolve_path(self, data: Any, path: Union[str, int]) -> Any:
         """Greift auf Daten via Schlüssel/Eigenschaft, verschachtelten Pfad ('BusType.Text')
         oder numerischen Index (bei dict, list, tuple) zu.
@@ -867,12 +916,8 @@ class Viessmann3E(SmartPlugin):
         # Fall 1: Zugriff über Integer-Index (Positionsbasiert)
         if isinstance(path, int):
             if isinstance(data, dict):
-                # Iterate to index without creating full list
-                for i, key in enumerate(data.keys()):
-                    if i == path:
-                        return data[key]
-                return None
-            elif isinstance(data, (list, tuple)):
+                return self._nth_value(data, path)
+            if isinstance(data, (list, tuple)):
                 try:
                     return data[path]
                 except IndexError:
@@ -880,24 +925,13 @@ class Viessmann3E(SmartPlugin):
             return None
 
         # Fall 2: Zugriff über String-Pfad (Schlüssel / Attribute)
-        keys = str(path).split('.')
-        for key in keys:
+        for key in str(path).split('.'):
             if isinstance(data, dict):
-                # Prüfen, ob der Key evtl. eine Zahl als String ist (z.B. "0")
+                # Key evtl. eine Zahl als String (z.B. "0") und nicht als Schlüssel vorhanden -> Position
                 if key.isdigit() and key not in data:
-                    try:
-                        idx = int(key)
-                        # Iterate to index without creating full list
-                        for i, dict_key in enumerate(data.keys()):
-                            if i == idx:
-                                data = data[dict_key]
-                                break
-                        else:
-                            return None
-                        continue
-                    except (ValueError, IndexError):
-                        return None
-                data = data.get(key)
+                    data = self._nth_value(data, int(key))
+                else:
+                    data = data.get(key)
             elif hasattr(data, key):
                 data = getattr(data, key)
             elif isinstance(data, (list, tuple)) and key.isdigit():
@@ -913,11 +947,10 @@ class Viessmann3E(SmartPlugin):
 
         return data
 
-    def get_open3e_version(self) -> str:
-        try:
-            return importlib.metadata.version("open3e")
-        except Exception:
-            return "unknown"
+    @property
+    def _update_active(self) -> bool:
+        """Gibt zurück, ob aktuell ein zyklischer Poll-Lauf aktiv ist."""
+        return self._poll_lock.locked()
 
     # =========================================================================
     # SCANNER / ENTDECKUNG
@@ -925,7 +958,7 @@ class Viessmann3E(SmartPlugin):
 
     def _get_scanner(self) -> Optional[Open3EScanner]:
         """Hilfsmethode zur Wiederverwendung / Lazy-Instanziierung des Scanners."""
-        if getattr(self, "scanner", None) is None:
+        if self.scanner is None:
             try:
                 self.scanner = Open3EScanner(bus=self.canport, logger=self.logger)
             except Exception as ex:
@@ -934,30 +967,39 @@ class Viessmann3E(SmartPlugin):
         return self.scanner
 
     def depict_system(self, config_dir: Path | None = None) -> None:
+        """Scannt den CAN-Bus nach ECUs und DIDs und lädt danach die Konfiguration neu.
 
+        Das Plugin wird für die Dauer des Scans gestoppt und danach wieder gestartet.
+
+        Args:
+            config_dir: Zielverzeichnis für die erzeugten Konfigurationsdateien
+                (Standard: das Plugin-Datenverzeichnis).
+        """
         if not config_dir:
             config_dir = self.config_data_path
 
-        self.logger.info(f"Scan von angeschlossenen ECUs und deren DIDs gestartet.")
-        
         scanner = self._get_scanner()
         if not scanner:
-            return []
+            return
 
+        self._scan_attempts += 1
+        self.logger.info("Scan von angeschlossenen ECUs und deren DIDs gestartet.")
         self.logger.warning(f"Plugin {self.get_fullname()} will be stopped for Scan and resumed afterwards.")
         self.stop()
-        
+
         try:
             scanner.depict_system(config_dir)
         except Exception as ex:
             self.logger.error(f"Fehler beim Scan: {ex}", exc_info=True)
         else:
             # lade die config files neu
-            self.load_config()
+            self.devices = self.load_config()
+            if self.devices:
+                self._scan_attempts = 0
 
             # prüfe die non-active Items, ob diese nun bedient werden
             self.check_non_active_items()
-        
+
         finally:
             self.logger.warning(f"Plugin {self.get_fullname()} will be resumed.")
             self.logger.info("Scan abgeschlossen.")
@@ -968,17 +1010,19 @@ class Viessmann3E(SmartPlugin):
     # =========================================================================
 
     def read_did_at_ecu(self, ecu: Any, raw_did: Any):
+        """Liest eine einzelne DID synchron von einer angegebenen ECU."""
         target_client = self._get_client(ecu)
         if target_client is None:
             self.logger.error(f"read_did_at_ecu: Kein aktiver Client fuer Geraet '{ecu}' gefunden.")
             return None
 
-        did, subpath = self._resolve_did(raw_did)
-        result = None
-        
+        did, _ = self._resolve_did(raw_did)
+        if did is None:
+            self.logger.error(f"read_did_at_ecu: Ungültige DID '{raw_did}'.")
+            return None
+
         try:
-            result = target_client.read_did(did)
+            return target_client.read_did(did)
         except Exception as e:
             self.logger.error(f"Fehler beim Auslesen von ECU '{ecu}' (DID: {did}): {e}")
-
-        return result
+            return None
