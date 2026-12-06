@@ -12,7 +12,7 @@ plugin:
     tester:
     keywords: viessmann  open3e
     state: ready                    # change to ready when done with development
-    version: 0.1.3                  # Plugin version
+    version: 0.1.4                  # Plugin version
     sh_minversion: 2.0.0            # minimum shNG version to use this plugin
     py_minversion: 3.12
     multi_instance: false           # plugin supports multi instance
@@ -49,6 +49,13 @@ parameters:
         description:
             de: 'Anzahl der Eintraege pro Seite im Webinterface'
             en: 'Number of entries per page in web interface'
+
+    open3e_update_check:
+        type: bool
+        default: true
+        description:
+            de: 'Prüft einmal täglich, ob eine neue open3e-Version verfügbar ist'
+            en: 'Checks once a day whether a new open3e version is available'
 
 item_attributes:
     open3e_ecu:
@@ -618,12 +625,25 @@ item_structs:
             _read_cycle: 3600
             struct: .heizkurve
 
-        sommersparschwelle:
-            name: '{_circuit} Sommersparschwelle'
-            type: num
-            open3e_ecu: '..:_ecu'
-            open3e_did_: '{..:_did_summer_saving}.Temperature'
-            open3e_read_cycle: 3600
+
+        sommersparschaltung:
+            aktiv:
+                name: '{_circuit} Sommersparschaltung aktiv'
+                type: bool
+                open3e_ecu: '...:_ecu'
+                open3e_did_: '{...:_did_summer_saving}.State'
+                open3e_read_cycle: 3600
+                open3e_write: true
+                open3e_read_after_write: 5
+
+            heizgrenze:
+                name: '{_circuit} Sommersparschwelle Heizgrenze'
+                type: num
+                open3e_ecu: '...:_ecu'
+                open3e_did_: '{...:_did_summer_saving}.Temperature'
+                open3e_read_cycle: 3600
+                open3e_write: true
+                open3e_read_after_write: 5
 
     sensor_full:
         # =============================================================================
@@ -757,3 +777,34 @@ plugin_functions:
                 description:
                     de: ''
                     en: ''
+
+    read_did_at_ecu:
+        type: dict
+        description:
+            de: 'Liest eine einzelne DID einer ECU und gibt den dekodierten Wert zurück'
+            en: 'Reads a single DID of an ECU and returns the decoded value'
+        parameters:
+            ecu:
+                type: int
+                default: 0x680
+                description:
+                    de: 'CAN-Transmitadresse der ECU'
+                    en: 'CAN transmit address of the ECU'
+            raw_did:
+                type: str
+                default: '256'
+                description:
+                    de: 'DID, optional mit Sub-Pfad (z.B. "318" oder "318.Actual")'
+                    en: 'DID, optionally with a sub-path (e.g. "318" or "318.Actual")'
+
+    install_open3e:
+        type: str
+        description:
+            de: 'Installiert die open3e-Bibliothek im Hintergrund und verbindet das Plugin danach neu'
+            en: 'Installs the open3e library in the background and reconnects the plugin afterwards'
+
+    update_open3e:
+        type: str
+        description:
+            de: 'Aktualisiert die open3e-Bibliothek im Hintergrund (Neustart von SmartHomeNG erforderlich)'
+            en: 'Updates the open3e library in the background (SmartHomeNG restart required)'

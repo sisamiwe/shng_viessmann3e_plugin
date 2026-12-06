@@ -548,6 +548,80 @@ class Open3EScanner:
                     self.logger.error("ECU %s: DID scan failed: %s", hex(e.tx), e_inner)
         return results
 
+    # ~~~~~~~~~~~~~~~~~~~~~~ standalone scan helpers ~~~~~~~~~~~~~~~~~~~~~~
+
+    def _ensure_can_stack(self) -> None:
+        """Prüft, ob der CAN/UDS-Stack verfügbar ist, sonst RuntimeError."""
+        if not HAS_CAN_STACK:
+            raise RuntimeError(
+                f"CAN/UDS-Bibliotheken fehlen oder sind nicht ladbar ({_CAN_STACK_ERROR})."
+            )
+
+    def discover_ecus(
+        self,
+        startcob: int = DEFAULT_STARTCOB,
+        lastcob: int = DEFAULT_LASTCOB,
+        workers: int = DEFAULT_MAX_WORKERS,
+    ) -> List[EcuInfo]:
+        """Suchet den CAN-ID-Bereich eigenständig nach antwortenden ECUs.
+
+        Öffnet und schließt den gemeinsamen CAN-Context selbst (blockierend).
+
+        Args:
+            startcob / lastcob: Zu prüfender CAN-ID-Bereich.
+            workers: Maximale Anzahl paralleler Probe-Threads.
+
+        Returns:
+            List[EcuInfo]: Nach ``tx`` sortierte Liste gefundener ECUs.
+
+        Raises:
+            RuntimeError: Wenn der CAN/UDS-Stack fehlt oder ``open3e`` nicht
+                geladen werden kann.
+        """
+        self._ensure_can_stack()
+        if not HAS_OPEN3E:
+            raise RuntimeError("Open3E-Paket fehlt; ECUs können nicht zugeordnet werden.")
+
+        e3_devices = open3e.Open3Eenums.E3Enums['Devices']
+        discovery_workers = min(workers, lastcob - startcob + 1)
+        with SharedCanContext(self.bus_name) as shared:
+            return self.run_discovery(startcob, lastcob, shared, discovery_workers, e3_devices)
+
+    def scan_dids(
+        self,
+        tx: int,
+        startdid: int = DEFAULT_STARTDID,
+        lastdid: int = DEFAULT_LASTDID,
+        delay_ms: int = DEFAULT_DELAY_MS,
+        max_consecutive_timeouts: int = MAX_CONSECUTIVE_TIMEOUTS,
+    ) -> List[Tuple[int, int, bytes]]:
+        """Scannt einen DID-Bereich einer einzelnen ECU eigenständig.
+
+        Öffnet und schließt den gemeinsamen CAN-Context selbst (blockierend).
+        Liefert die rohen Funde als ``(did, dlen, data)``-Tuples zurück; der
+        Rückgabewert kann direkt :meth:`scan_ecu_dids` ersetzt werden, wenn kein
+        :class:`SharedCanContext` vom Aufrufer verwaltet wird.
+
+        Args:
+            tx: Transmission-CAN-ID der ECU.
+            startdid / lastdid: Zu prüfender DID-Bereich.
+            delay_ms: Pause zwischen zwei DID-Anfragen in Millisekunden.
+            max_consecutive_timeouts: Abbruch nach so vielen Timeouts in Folge (0 = nie).
+
+        Returns:
+            List[Tuple[int, int, bytes]]: Gefundene ``(did, dlen, data)``-Einträge.
+
+        Raises:
+            RuntimeError: Wenn der CAN/UDS-Stack fehlt.
+        """
+        self._ensure_can_stack()
+        with SharedCanContext(self.bus_name) as shared:
+            return self.scan_ecu_dids(
+                shared, tx, startdid, lastdid,
+                delay_ms=delay_ms,
+                max_consecutive_timeouts=max_consecutive_timeouts,
+            )
+
     # ~~~~~~~~~~~~~~~~~~~~~~ depict ~~~~~~~~~~~~~~~~~~~~~~
 
     def depict_system(

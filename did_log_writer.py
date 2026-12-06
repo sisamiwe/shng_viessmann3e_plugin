@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import datetime
 import json
+import time
 from collections import defaultdict
 from pathlib import Path
 from typing import Any, Dict, List, Optional, Tuple
@@ -34,6 +35,10 @@ class DidLogWriter:
     DETAIL_KEYS: Tuple[str, ...] = ("State", "Status", "Error", "Info", "Service", "Warning", "Fault")
     META_KEYS: Tuple[str, ...] = ("DateTime", "Unknown", "Level", "Category", "Active", "ECU")
 
+    # Mindestabstand zwischen Snapshot-Schreibvorgängen (Sekunden), um
+    # Schreib-Amplifikation bei schnellen DID-Wechseln zu begrenzen.
+    SNAPSHOT_MIN_INTERVAL: float = 5.0
+
     def __init__(self, config_data_path: Path, logger: Any) -> None:
         self.config_data_path = Path(config_data_path)
         self.logger = logger
@@ -44,6 +49,11 @@ class DidLogWriter:
             lambda: defaultdict(dict)
         )
         self._snapshot_loaded: bool = False
+        # Kategorien, deren aktives DID in dieser Sitzung schon gelesen wurde
+        # -> verhindert Fehl-'aus' durch Historien-Poll vor erstem aktivem Poll.
+        self._active_seen: set = set()
+        self._snapshot_dirty: bool = False
+        self._last_snapshot_save: float = 0.0
 
     @classmethod
     def supports_did(cls, did_id: Optional[int]) -> bool:
@@ -156,6 +166,17 @@ class DidLogWriter:
         except (json.JSONDecodeError, OSError, ValueError) as exc:
             self.logger.warning(f"DID-Active-Snapshot konnte nicht geladen werden: {exc}")
 
+    def _mark_snapshot_dirty(self) -> None:
+        """Merkt eine geänderte aktiven Menge und schreibt den Snapshot getaktet."""
+        self._snapshot_dirty = True
+        if time.monotonic() - self._last_snapshot_save >= self.SNAPSHOT_MIN_INTERVAL:
+            self._save_snapshot()
+
+    def flush(self) -> None:
+        """Erzwingt das Schreiben eines ausstehenden Snapshots (z. B. beim Stop)."""
+        if self._snapshot_dirty:
+            self._save_snapshot()
+
     def _save_snapshot(self) -> None:
         snap_path = self._snapshot_path()
         payload = {
@@ -171,6 +192,8 @@ class DidLogWriter:
         try:
             snap_path.parent.mkdir(parents=True, exist_ok=True)
             snap_path.write_text(json.dumps(payload, ensure_ascii=False, indent=2), encoding="utf-8")
+            self._snapshot_dirty = False
+            self._last_snapshot_save = time.monotonic()
         except OSError as exc:
             self.logger.error(f"DID-Active-Snapshot schreiben fehlgeschlagen: {exc}")
 
@@ -191,11 +214,13 @@ class DidLogWriter:
         now_str: str,
         now_ts: int,
     ) -> Dict[str, Any]:
+        # Ereignis-Zeitstempel: primär der Eintrag selbst (aktives DID trägt ihn),
+        # sonst der Historien-Zeitstempel, zuletzt die Erkennungszeit.
         h_ts, h_dt = hist_map.get(self._entry_key(item), (None, None))
         return {
             **item,
-            "DateTime": h_dt or item.get("DateTime") or now_str,
-            "Timestamp": h_ts or item.get("Timestamp") or now_ts,
+            "DateTime": item.get("DateTime") or h_dt or now_str,
+            "Timestamp": item.get("Timestamp") or h_ts or now_ts,
             "Active": True,
         }
 
@@ -219,6 +244,7 @@ class DidLogWriter:
         has_prev = category in ecu_cats
         prev_active = ecu_cats.get(category, {})
         hist_map = self._last_hist_ts_by_ecu_cat[ecu_key][category]
+        self._active_seen.add((ecu_key, category))
 
         to_add: List[Dict[str, Any]] = []
         changed = False
@@ -228,24 +254,23 @@ class DidLogWriter:
             for item in current_active.values():
                 to_add.append(self._build_activated_entry(item, hist_map, now_str, now_ts))
         else:
+            # neu im aktiven DID -> 'an'
             for k, item in current_active.items():
                 if k not in prev_active:
                     changed = True
                     to_add.append(self._build_activated_entry(item, hist_map, now_str, now_ts))
 
+            # aus dem aktiven DID gefallen -> 'aus'
+            # Ereignis-Zeitstempel bleibt der des Eintrags, damit das 'aus'-Ereignis
+            # mit dem korrespondierenden Historien-Eintrag dedupliziert.
             for k, item in prev_active.items():
                 if k not in current_active:
                     changed = True
-                    to_add.append({
-                        **item,
-                        "DateTime": now_str,
-                        "Timestamp": now_ts,
-                        "Active": False,
-                    })
+                    to_add.append({**item, "Active": False})
 
         if changed or not has_prev:
             ecu_cats[category] = current_active
-            self._save_snapshot()
+            self._mark_snapshot_dirty()
 
         return to_add
 
@@ -257,13 +282,19 @@ class DidLogWriter:
         ecu_key: int,
     ) -> List[Dict[str, Any]]:
         to_add: List[Dict[str, Any]] = []
+        # Kategorien-Status für diese ECU.
+        active_map = self._active_by_ecu_cat.get(ecu_key, {})
+        known = (ecu_key, category) in self._active_seen if category is not None else False
+        active_keys = set(active_map.get(category, {})) if (category is not None and known) else set()
+
         for raw in raw_entries:
             norm = self._normalize_entry(raw, ecu=ecu, default_category=category)
             if not norm or norm.get("ID") is None:
                 continue
 
+            k = self._entry_key(norm)
             if category is not None:
-                k = self._entry_key(norm)
+                # Historien-Zeitstempel pflegen (Referenz für 'an'-Ereignisse des aktiven DIDs).
                 ts = norm.get("Timestamp") or 0
                 prev_ts = self._last_hist_ts_by_ecu_cat[ecu_key][category].get(k, (0, None))[0] or 0
                 if ts >= prev_ts:
@@ -272,7 +303,16 @@ class DidLogWriter:
                         norm.get("DateTime"),
                     )
 
-            norm["Active"] = True
+                # Vor dem ersten aktiven Poll ist der An/Aus-Zustand unbekannt:
+                # noch kein 'aus' protokollieren, sonst Fehlereignisse.
+                if not known:
+                    continue
+                # Solange eine Message im aktiven DID steht, ist sie 'an' und wird
+                # dort behandelt. Nur wenn sie NICHT aktiv ist, ist sie 'aus'.
+                if k in active_keys:
+                    continue
+
+            norm["Active"] = False
             to_add.append(norm)
 
         return to_add

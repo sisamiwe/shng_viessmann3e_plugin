@@ -35,6 +35,7 @@ _pip_lock = threading.Lock()  # nie zwei pip-Läufe gleichzeitig
 
 HAS_OPEN3E = False
 O3Eclass = None
+LOADED_VERSION = "unknown"
 
 
 def _run_pip_install(spec: str, upgrade: bool = False, timeout: int = PIP_TIMEOUT) -> Tuple[bool, str]:
@@ -90,41 +91,110 @@ def _installed_version() -> str:
         return "unknown"
 
 
-def _load_open3e(auto_install: bool = True) -> bool:
-    """Importiert O3Eclass und installiert open3e bei Bedarf automatisch.
+def _try_import_open3e() -> bool:
+    """Versucht, ``O3Eclass`` zu importieren, ohne zu installieren.
 
-    Setzt die Modul-Globals ``O3Eclass`` und ``HAS_OPEN3E``.
+    Setzt bei Erfolg die Modul-Globals ``O3Eclass`` und ``HAS_OPEN3E``.
+    Löst weder pip noch Netzwerkzugriff aus und ist damit als Import-Neben-
+    effekt sicher.
+
+    Returns:
+        True, wenn ``O3Eclass`` verfügbar ist.
+    """
+    global O3Eclass, HAS_OPEN3E
+
+    if HAS_OPEN3E:
+        return True
+    try:
+        from open3e.Open3Eclass import O3Eclass as cls
+    except ImportError:  # schließt ModuleNotFoundError ein
+        return False
+
+    O3Eclass = cls
+    HAS_OPEN3E = True
+    global LOADED_VERSION
+    LOADED_VERSION = _installed_version()
+    return True
+
+
+def _load_open3e(auto_install: bool = True) -> bool:
+    """Stellt ``O3Eclass`` bereit und installiert open3e bei Bedarf automatisch.
+
+    Blockierend (pip-Lauf bis zu ``PIP_TIMEOUT`` Sekunden); daher nicht im
+    Haupt-/Import-Thread aufrufen, sondern bewusst aus einem Worker-Thread.
 
     Args:
         auto_install: True installiert open3e von GitHub, falls es fehlt.
 
     Returns:
-        True, wenn O3Eclass verfügbar ist.
+        True, wenn ``O3Eclass`` verfügbar ist.
     """
-    global O3Eclass, HAS_OPEN3E
+    if _try_import_open3e():
+        return True
+    if not auto_install:
+        return False
 
-    try:
-        from open3e.Open3Eclass import O3Eclass as cls
-    except ImportError:  # schließt ModuleNotFoundError ein
-        if not auto_install:
-            return False
+    _module_logger.warning("Open3E nicht gefunden. Versuche automatische Installation von GitHub...")
+    ok, msg = _run_pip_install(OPEN3E_PIP_SPEC)
+    if not ok:
+        _module_logger.error("Automatische Installation von Open3E fehlgeschlagen: %s", msg)
+        return False
 
-        _module_logger.warning("Open3E nicht gefunden. Versuche automatische Installation von GitHub...")
-        ok, msg = _run_pip_install(OPEN3E_PIP_SPEC)
-        if not ok:
-            _module_logger.error("Automatische Installation von Open3E fehlgeschlagen: %s", msg)
-            return False
+    if not _try_import_open3e():
+        _module_logger.error("Open3E installiert, Import aber fehlgeschlagen.")
+        return False
 
-        try:
-            from open3e.Open3Eclass import O3Eclass as cls
-        except ImportError as exc:
-            _module_logger.error("Open3E installiert, Import aber fehlgeschlagen: %s", exc)
-            return False
-        _module_logger.info("Open3E erfolgreich automatisch installiert und geladen.")
-
-    O3Eclass = cls
-    HAS_OPEN3E = True
+    _module_logger.info("Open3E erfolgreich automatisch installiert und geladen.")
     return True
+
+
+def open3e_available() -> bool:
+    """Aktueller Status: ist open3e importierbar? Löst keine Installation aus."""
+    return _try_import_open3e()
+
+
+def install_open3e_blocking() -> bool:
+    """Installiert open3e per pip und importiert es. Blockierend – nur im Thread."""
+    return _load_open3e(auto_install=True)
+
+
+def open3e_installed_version() -> str:
+    """Auf der Platte installierte open3e-Version oder 'unknown'."""
+    return _installed_version()
+
+
+def open3e_available_version(timeout: float = HTTP_TIMEOUT) -> str:
+    """Verfügbare open3e-Version von GitHub (Netzwerk) oder 'unknown' bei Fehlern."""
+    try:
+        return _fetch_remote_version(timeout)
+    except Exception:
+        return "unknown"
+
+
+def open3e_update_available(installed: Optional[str] = None, available: Optional[str] = None) -> bool:
+    """True, wenn auf GitHub eine neuere open3e-Version verfügbar ist."""
+    if installed is None:
+        installed = _installed_version()
+    if available is None:
+        available = open3e_available_version()
+    if "unknown" in (installed, available):
+        return False
+    return _is_newer(available, installed)
+
+
+def open3e_restart_required() -> bool:
+    """True, wenn die Platten-Version von der im Speicher geladenen abweicht."""
+    return LOADED_VERSION not in ("unknown", None) and _installed_version() != LOADED_VERSION
+
+
+def update_open3e_blocking() -> Tuple[bool, str]:
+    """Aktualisiert open3e per pip (upgrade). Blockierend – nur im Thread."""
+    return _run_pip_install(OPEN3E_PIP_SPEC, upgrade=True)
+
+
+# Import-Nebeneffekt: rein lesender Import-Versuch, KEIN pip / Netzwerk.
+# Eine etwaige Installation erfolgt bewusst erst über install_open3e_blocking().
+_try_import_open3e()
 
 
 def _parse_pyproject_version(text: str) -> str:
@@ -182,10 +252,6 @@ def _is_newer(available: str, installed: str) -> bool:
         return False
 
 
-# Automatischer Installations-Versuch, falls open3e noch nicht in der venv ist
-_load_open3e()
-
-
 CallbackType = Callable[[int, str, Any], None]
 """Signatur: ``callback(did_id: int, did_name: str, value: Any) -> None``."""
 
@@ -228,22 +294,14 @@ class Open3EClient:
         self.data_callbacks: List[CallbackType] = []
         self._cb_lock: threading.Lock = threading.Lock()
         self._conn_lock: threading.Lock = threading.Lock()
-        self._update_lock: threading.Lock = threading.Lock()
         self._cached_data_identifiers: Optional[Dict[int, Any]] = None
+        self._cached_list_dids: Optional[Dict[int, Dict[str, Any]]] = None
 
         # Performance-Cache für name -> did Lookups O(1)
         self._name_to_did_map: Dict[str, int] = {}
 
         # Lokaler Datenspeicher: did -> {'value': ..., 'idstr': ...}
         self.data: Dict[int, Dict[str, Any]] = {}
-
-        # open3e-Versionen (kein Netzwerkzugriff im Konstruktor!)
-        # loaded:    Version, die beim Start geladen wurde (läuft im Speicher)
-        # installed: Version auf der Platte (ändert sich nach einem Update)
-        # available: Version auf GitHub, wird erst von check_for_update() gesetzt
-        self.open3e_version_loaded: str = _installed_version()
-        self.open3e_version_installed: str = self.open3e_version_loaded
-        self.open3e_version_available: str = "unknown"
 
     @property
     def connected(self) -> bool:
@@ -264,10 +322,10 @@ class Open3EClient:
             RuntimeError: Wenn open3e nicht installiert/ladbar ist.
             Exception: Wenn die Verbindung nicht hergestellt werden kann.
         """
-        if not HAS_OPEN3E and not _load_open3e(auto_install=False):
+        if not _try_import_open3e():
             raise RuntimeError(
                 "open3e ist nicht installiert oder nicht ladbar "
-                "(Auto-Installation fehlgeschlagen? Siehe Log)."
+                "(Installation über das Plugin-Webinterface auslösen)."
             )
 
         self.logger.debug(
@@ -278,11 +336,13 @@ class Open3EClient:
             try:
                 self.o3e = O3Eclass(can=self.bus_name, dev=self.devtype, ecutx=self.e3_address)
                 self._cached_data_identifiers = None
+                self._cached_list_dids = None
                 self._build_name_cache()
                 self.logger.info(f"Verbunden mit Bus '{self.bus_name}' ({self.devtype})")
             except Exception:
                 self.o3e = None
                 self._cached_data_identifiers = None
+                self._cached_list_dids = None
                 raise
 
     def disconnect(self) -> None:
@@ -305,6 +365,7 @@ class Open3EClient:
 
             self.o3e = None
             self._cached_data_identifiers = None
+            self._cached_list_dids = None
 
         with self._cb_lock:
             self._name_to_did_map.clear()
@@ -382,8 +443,49 @@ class Open3EClient:
     # DATEN ZUGRIFF PER ID (Read & Write by DID-ID)
     # =========================================================================
 
+    @staticmethod
+    def _err_text(result: Any) -> str:
+        """Fehlertext aus einem ``('...', 'ERR/..', did)``-Ergebnis ziehen."""
+        try:
+            return str(result[0])
+        except Exception:
+            return str(result)
+
+    _DECODE_MARKERS = (
+        'codec', 'decode', 'unicode', 'utf-8', 'utf8', 'utf-16', 'utf-32',
+        'start byte', 'surrogate', 'unexpected end', 'can\'t decode',
+    )
+
+    @classmethod
+    def _is_decode_error(cls, result: Any) -> bool:
+        """True, wenn open3e einen Codec-/Dekodierungsfehler als ERR/ zurückgibt.
+
+        Solche Fehler sind datenbedingt (z. B. Nicht-UTF-8-Bytes) und nicht
+        gravierend -> als warnender Roh-Fallback statt als ERROR behandeln.
+        """
+        if isinstance(result, (tuple, list)) and len(result) >= 2:
+            val, idstr = result[0], result[1]
+            if isinstance(idstr, str) and idstr.startswith("ERR/"):
+                low = str(val).lower()
+                return any(marker in low for marker in cls._DECODE_MARKERS)
+        return False
+
+    def _read_and_emit_raw(self, did: int) -> Optional[Any]:
+        """Liest ein DID roh (hex) und emittiert den Rohwert als Fallback."""
+        try:
+            raw_val, idstr = self.read_did_raw(did, binary=False)
+        except Exception as exc:
+            self.logger.error(f"DID {did}: Rohlesen als Fallback fehlgeschlagen: {exc}")
+            return None
+        self.data[did] = {"value": raw_val, "idstr": idstr}
+        self._emit(did, idstr, raw_val)
+        return raw_val
+
     def read_did(self, did: int) -> Optional[Any]:
         """Liest ein einzelnes DID per UDS, emittiert den Wert und gibt ihn zurueck.
+
+        Schlägt die Codec-Dekodierung fehl (z. B. Nicht-UTF-8-Daten), wird nur
+        eine Warnung protokolliert und stattdessen der Rohwert (hex) emittiert.
 
         Args:
             did: Die DID-Nummer.
@@ -401,6 +503,12 @@ class Open3EClient:
             except Exception as exc:
                 self.logger.error(f"Fehler beim Lesen von DID {did}: {exc}", exc_info=True)
                 return None
+
+        if self._is_decode_error(result):
+            self.logger.warning(
+                f"DID {did}: Dekodierung fehlgeschlagen ({self._err_text(result)}); lese Rohwert als Fallback."
+            )
+            return self._read_and_emit_raw(did)
 
         self.logger.debug(f"Lese DID {did}: Ergebnis = {result}")
         return self._process_read_result(result)
@@ -436,6 +544,17 @@ class Open3EClient:
         for item in data_list:
             if isinstance(item, (tuple, list)) and len(item) >= 3:
                 did, value, idstr = item[:3]
+                if isinstance(idstr, str) and idstr.startswith("ERR/"):
+                    # Decode-Fehler -> Rohwert nachziehen; sonstiger ERR -> überspringen.
+                    probe = (value, idstr, did)
+                    if self._is_decode_error(probe):
+                        self.logger.warning(
+                            f"DID {did}: Dekodierung fehlgeschlagen ({value}); lese Rohwert als Fallback."
+                        )
+                        self._read_and_emit_raw(did)
+                    else:
+                        self.logger.error(f"Fehler bei DID {did}: {value}")
+                    continue
                 self.data[did] = {"value": value, "idstr": idstr}
                 self._emit(did, idstr, value)
             else:
@@ -590,23 +709,34 @@ class Open3EClient:
         return self.describe_did(did) if did is not None else None
 
     def list_dids(self) -> Dict[int, Dict[str, Any]]:
-        """Listet alle DIDs des aktuellen DpSets auf.
+        """Listet alle DIDs des aktuellen DpSets auf (ergebnisgecacht).
+
+        Das Ergebnis bleibt bis zum nächsten ``connect()``/``disconnect()``
+        gültig, da sich die Datenpunktliste einer verbundenen ECU nicht ändert.
+        So wird der teure ``getCodecInfo()``-Durchlauf nicht bei jedem
+        Webinterface-Aufruf wiederholt.
 
         Returns:
             Dictionary mit DID-Nummern als Schluessel und Codec-Info-Dicts.
         """
-        dids = self._get_data_identifiers()
-        if not dids:
-            return {}
+        with self._conn_lock:
+            if self._cached_list_dids is not None:
+                return dict(self._cached_list_dids)
 
-        result: Dict[int, Dict[str, Any]] = {}
-        for did, codec in sorted(dids.items()):
-            get_info = getattr(codec, "getCodecInfo", None)
-            if callable(get_info):
-                info = get_info()  # nur einmal aufrufen
-                if info:
-                    result[did] = info
-        return result
+            dids = self._get_data_identifiers()
+            if not dids:
+                return {}
+
+            result: Dict[int, Dict[str, Any]] = {}
+            for did, codec in sorted(dids.items()):
+                get_info = getattr(codec, "getCodecInfo", None)
+                if callable(get_info):
+                    info = get_info()  # nur einmal aufrufen
+                    if info:
+                        result[did] = info
+
+            self._cached_list_dids = result
+            return dict(result)
 
     def _get_data_identifiers(self) -> Optional[Dict[int, Any]]:
         """Gibt das dataIdentifiers-Dict der O3Eclass-Instanz zurück.
@@ -645,92 +775,3 @@ class Open3EClient:
                 for did, codec in dids.items()
                 if getattr(codec, "id", None)
             }
-
-    # =========================================================================
-    # OPEN3E: VERSION & UPDATE
-    # =========================================================================
-
-    @property
-    def restart_required(self) -> bool:
-        """True, wenn auf der Platte eine andere open3e-Version liegt als geladen ist."""
-        return (
-            self.open3e_version_loaded != "unknown"
-            and self.open3e_version_installed != self.open3e_version_loaded
-        )
-
-    def get_open3e_version(self) -> str:
-        """Liefert die aktuell auf der Platte installierte open3e-Version oder 'unknown'."""
-        return _installed_version()
-
-    def get_version_from_pyproject(self) -> str:
-        """Liest die verfügbare Version aus der pyproject.toml auf GitHub.
-
-        Returns:
-            Versionsstring oder 'unknown'. Wirft nie.
-        """
-        try:
-            return _fetch_remote_version()
-        except Exception as exc:
-            self.logger.warning(f"Versionsabfrage von GitHub fehlgeschlagen: {exc}")
-            return "unknown"
-
-    def check_for_update(self) -> bool:
-        """Holt die verfügbare Version und vergleicht sie mit der installierten.
-
-        Aktualisiert ``open3e_version_installed`` und ``open3e_version_available``.
-        Führt einen Netzwerkzugriff aus, daher nicht im Hauptthread aufrufen,
-        wenn dieser nicht blockieren darf.
-
-        Returns:
-            True, wenn eine neuere Version verfügbar ist.
-        """
-        self.open3e_version_installed = self.get_open3e_version()
-        self.open3e_version_available = self.get_version_from_pyproject()
-
-        if "unknown" in (self.open3e_version_installed, self.open3e_version_available):
-            return False
-        return _is_newer(self.open3e_version_available, self.open3e_version_installed)
-
-    def update_open3e(self, force: bool = False) -> bool:
-        """Installiert/aktualisiert open3e per pip von GitHub.
-
-        Prüft vorher, ob überhaupt ein Update nötig ist (außer bei ``force``
-        oder wenn open3e gar nicht installiert ist). Es läuft nie mehr als
-        ein Update gleichzeitig. Blockiert bis zu PIP_TIMEOUT Sekunden,
-        daher bei Bedarf in einem Thread aufrufen.
-
-        Die neue Version wird erst nach einem Neustart aktiv
-        (siehe :attr:`restart_required`).
-
-        Args:
-            force: True überspringt den Versionsvergleich (z.B. wenn master
-                neue Commits ohne Versionssprung enthält).
-
-        Returns:
-            True, wenn ein Update installiert wurde, sonst False.
-        """
-        if not self._update_lock.acquire(blocking=False):
-            self.logger.warning("Ein open3e-Update läuft bereits.")
-            return False
-
-        try:
-            installed = self.get_open3e_version()
-            if not (force or installed == "unknown" or self.check_for_update()):
-                self.logger.info("open3e ist aktuell (%s), kein Update nötig.", installed)
-                return False
-
-            self.logger.info("Starte Update von open3e (aktuell: %s)...", installed)
-            ok, msg = _run_pip_install(OPEN3E_PIP_SPEC, upgrade=True)
-            if not ok:
-                self.logger.error("Update von open3e fehlgeschlagen: %s", msg)
-                return False
-
-            self.open3e_version_installed = self.get_open3e_version()
-            self.logger.warning(
-                "open3e aktualisiert: %s -> %s.%s",
-                installed, self.open3e_version_installed,
-                " Neustart erforderlich, damit die neue Version aktiv wird." if self.restart_required else ""
-            )
-            return True
-        finally:
-            self._update_lock.release()

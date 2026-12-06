@@ -1,5 +1,6 @@
-# Open3E
-# git+https://github.com/open3e/open3e.git
-
-open3e
-# tomllib
+# open3e ist nicht regulär per pip (PyPI) installierbar und wird daher NICHT
+# über die von SmartHomeNG gesammelte requirements.txt installiert.
+# Das Plugin installiert open3e nach dem Start selbst über:
+#   git+https://github.com/open3e/open3e.git
+# Die CAN/UDS-Abhängigkeiten (python-can, udsoncan, can-isotp) kommen dabei
+# automatisch als Transitiv-Abhängigkeiten von open3e mit.
