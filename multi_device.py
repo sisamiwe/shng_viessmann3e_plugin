@@ -1,13 +1,13 @@
 """
-open3e_multi_device
+multi_device
 ===================
 
 Beispielskript für den parallelen Betrieb mehrerer E3-Geräte über
-einen gemeinsamen :class:`open3e_client.Open3EClient`.
+einen gemeinsamen :class:`client.Open3EClient`.
 
 Zweck
 -----
-Während ``open3e_client`` den Single-Device-Fall abdeckt, benötigen
+Während ``client`` den Single-Device-Fall abdeckt, benötigen
 reale Anlagen oft mehrere ECUs (z. B. ``Vcal`` für die Regelung
 und ``Vdens`` für den hydraulischen Abgleich) auf demselben CAN-Bus.
 Dieses Skript zeigt, wie mehrere Clients parallel initialisiert,
@@ -44,7 +44,7 @@ Beispiel ``devices.json``
 Ablauf
 ------
 1. ``devices.json`` einlesen.
-2. Pro Gerät einen :class:`open3e_client.Open3EClient` instanziieren
+2. Pro Gerät einen :class:`client.Open3EClient` instanziieren
    und verbinden.
 3. Beispiel-DIDs (``256``, ``268``) aus den jeweiligen DpLists lesen.
 4. Gemeinsame Event-Loop starten.
@@ -54,7 +54,7 @@ Aufruf
 ------
 .. code-block:: bash
 
-   $ python open3e_multi_device.py
+   $ python multi_device.py
 
 Voraussetzungen
 ---------------
@@ -64,7 +64,7 @@ Voraussetzungen
 
 Siehe auch
 ----------
-* :mod:`open3e_client` — Wrapper-Klasse.
+* :mod:`client` — Wrapper-Klasse.
 * :mod:`open3e.Open3Eclass` — zugrundeliegende UDS-Implementierung.
 """
 
@@ -77,7 +77,7 @@ import time
 from pathlib import Path
 from typing import Any, Dict, List, Tuple
 
-from open3e_client import Open3EClient
+from client import Open3EClient
 
 
 PROJECT_ROOT: Path = Path(__file__).resolve().parent
@@ -202,7 +202,7 @@ def make_data_handler(dev_name: str):
     -------
     Callable
         Callback-Funktion passend zu
-        :class:`open3e_client.Open3EClient`.
+        :class:`client.Open3EClient`.
     """
     prefix = f"[{dev_name}] " if dev_name else ""
 
@@ -219,7 +219,7 @@ def main() -> None:
 
     Die Funktion kehrt erst nach einem ``KeyboardInterrupt``
     (``Ctrl+C``) zurück. In diesem Fall werden alle offenen
-    :class:`open3e_client.Open3EClient`-Instanzen sauber getrennt.
+    :class:`client.Open3EClient`-Instanzen sauber getrennt.
     """
     devices = load_devices_config(DEFAULT_CONFIG)
     if not devices:

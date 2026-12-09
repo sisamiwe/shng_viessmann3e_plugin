@@ -24,9 +24,6 @@
 #
 #########################################################################
 
-import datetime
-import time
-import os
 import json
 
 from lib.item import Items
@@ -94,6 +91,20 @@ class WebInterface(SmartPluginWebIf):
 
         total_dids = sum(len(ecu_dids) for ecu_dids in dids.values())
 
+        open3e_status = self.plugin.get_open3e_status()
+
+        did_rows = []
+        for ecu, client_entry in self.plugin.clients.items():
+            device_name = client_entry.get('name', '')
+            for did, info in sorted(dids.get(ecu, {}).items()):
+                did_rows.append({
+                    'ecu': ecu,
+                    'did': did,
+                    'device': device_name,
+                    'name': info.get('name', ''),
+                    'desc': info.get('desc', ''),
+                })
+
         return tmpl.render(plugin_shortname=self.plugin.get_shortname(),
                            plugin_version=self.plugin.get_version(),
                            plugin_info=self.plugin.get_info(),
@@ -101,11 +112,60 @@ class WebInterface(SmartPluginWebIf):
                            open3e_item_count=open3e_item_count,
                            device_count=device_count,
                            dids = dids,
+                           did_rows = did_rows,
+                           open3e_status = open3e_status,
                            total_dids = total_dids,
                            p=self.plugin,
                            webif_pagelength=pagelength,
                            hex=hex
                            )
+
+    @cherrypy.expose
+    def read_did(self, ecu=None, did=None):
+        """Read a single DID on demand from the device tab and return its value.
+
+        :param ecu: ECU address (decimal or hex string).
+        :param did: DID number as string.
+        :return: JSON string ``{"success": bool, "value": ...}``.
+        """
+        try:
+            ecu_i = int(ecu, 0)
+            did_i = int(did, 0)
+        except (TypeError, ValueError):
+            return json.dumps({'success': False, 'value': None})
+
+        client_entry = self.plugin.clients.get(ecu_i)
+        if client_entry is None:
+            self.logger.warning(f"read_did: Kein Client für ECU {hex(ecu_i)} gefunden")
+            return json.dumps({'success': False, 'value': None})
+
+        try:
+            value = client_entry['client'].read_did(did_i)
+        except Exception as exc:
+            self.logger.error(f"read_did: Fehler beim Lesen von DID {did_i} an ECU {hex(ecu_i)}: {exc}")
+            return json.dumps({'success': False, 'value': None})
+
+        try:
+            json.dumps(value)
+        except (TypeError, ValueError):
+            value = str(value)
+
+        return json.dumps({'success': True, 'value': value})
+
+    @cherrypy.expose
+    def update_scan(self):
+        """Trigger an open3e update, plugin restart and a fresh device scan.
+
+        Starts the combined process in the background and returns immediately.
+
+        :return: JSON string ``{"success": bool, "message": str}``.
+        """
+        try:
+            message = self.plugin.update_and_rescan()
+        except Exception as exc:
+            self.logger.error(f"update_scan: Fehler: {exc}", exc_info=True)
+            return json.dumps({'success': False, 'message': str(exc)})
+        return json.dumps({'success': True, 'message': message})
 
     def _trigger_scan(self):
         """Trigger the depict_system scan in the plugin."""
@@ -117,6 +177,26 @@ class WebInterface(SmartPluginWebIf):
                 self.logger.error(f"WebIF: Error during device scan: {e}")
         else:
             self.logger.warning("WebIF: depict_system method not available")
+
+    @staticmethod
+    def _to_web_value(val):
+        """JSON-sicher aufbereiteter Anzeige-Wert eines Items.
+
+        dict/list werden als JSON-String ausgegeben, bytes/binaries als Hex,
+        nicht serialisierbare Objekte (z. B. datetime/set) als ``str``. Wirft nie.
+        """
+        if isinstance(val, (bytes, bytearray)):
+            return val.hex()
+        if isinstance(val, (dict, list, tuple, set)):
+            try:
+                return json.dumps(val)
+            except (TypeError, ValueError):
+                return str(val)
+        try:
+            json.dumps(val)
+            return val
+        except (TypeError, ValueError):
+            return str(val)
 
     @cherrypy.expose
     def get_data_html(self, dataSet=None):
@@ -131,14 +211,13 @@ class WebInterface(SmartPluginWebIf):
             data = {}
             for item in self.plugin.get_active_items():
                 prop = item.property
-                val = prop.value
-                
+
                 data[prop.path] = {
-                    'value': json.dumps(val) if isinstance(val, (dict, list)) else val,
+                    'value': self._to_web_value(prop.value),
                     'last_update': prop.last_update.strftime('%d.%m.%Y %H:%M:%S') if prop.last_update else '-',
                     'last_change': prop.last_change.strftime('%d.%m.%Y %H:%M:%S') if prop.last_change else '-',
                 }
-            
+
             try:
                 return json.dumps(data)
             except Exception as e:

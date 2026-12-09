@@ -26,3 +26,38 @@ plugin_translations:
     'vierstellige Hex-Adresse': {'de': '=', 'en': 'four-digit hex address'}
     'Letzter manuell gelesener Wert': {'de': '=', 'en': 'Last manually read value'}
     'Items für diese Instanz definiert': {'de': '=', 'en': 'items defined for this instance'}
+
+    'Items':               {'de': '=', 'en': 'Items'}
+    'Pfad':                {'de': '=', 'en': 'Path'}
+    'ECU':                 {'de': '=', 'en': 'ECU'}
+    'DID':                 {'de': '=', 'en': 'DID'}
+    'Cycle':               {'de': '=', 'en': 'Cycle'}
+    'R/W':                 {'de': '=', 'en': 'R/W'}
+    'Letztes Update':      {'de': '=', 'en': 'Last update'}
+    'Letzter Change':      {'de': '=', 'en': 'Last change'}
+    'Version':             {'de': '=', 'en': 'Version'}
+    'open3e-client Version': {'de': '=', 'en': 'open3e-client version'}
+    'Open3E-Bibliothek':   {'de': '=', 'en': 'Open3E library'}
+    'Open3E-Version (Client)': {'de': '=', 'en': 'Open3E version (client)'}
+    'Scanner-Version':     {'de': '=', 'en': 'Scanner version'}
+    'Geräte':              {'de': '=', 'en': 'Devices'}
+    'Datenpunkte (DIDs)':  {'de': '=', 'en': 'Data points (DIDs)'}
+    'Name':                {'de': '=', 'en': 'Name'}
+    'Geräte scannen':      {'de': '=', 'en': 'Scan devices'}
+    'open3e aktualisieren & scannen':
+                           {'de': '=', 'en': 'Update open3e & scan'}
+    'Neuere open3e-Version: aktualisieren, Plugin neu starten und Geräte scannen':
+                           {'de': '=', 'en': 'Newer open3e version: update, restart plugin and scan devices'}
+    'Neuere open3e-Version verfügbar':
+                           {'de': '=', 'en': 'Newer open3e version available'}
+    'Jetzt aktualisieren, Plugin neu starten und Geräte scannen?':
+                           {'de': '=', 'en': 'Update now, restart the plugin and scan the devices?'}
+    'Scannt den CAN-Bus neu nach Geräten und startet das Plugin neu':
+                           {'de': '=', 'en': 'Rescan the CAN bus for devices and restart the plugin'}
+    'DIDs':                {'de': '=', 'en': 'DIDs'}
+    'Gerät':               {'de': '=', 'en': 'Device'}
+    'Beschreibung':        {'de': '=', 'en': 'Description'}
+    'Aktion':              {'de': '=', 'en': 'Action'}
+    'DID abfragen':        {'de': '=', 'en': 'Query DID'}
+    'Das Plugin wird für den Scan gestoppt und danach neu gestartet. Fortfahren?':
+                           {'de': '=', 'en': 'The plugin will be stopped for the scan and restarted afterwards. Continue?'}

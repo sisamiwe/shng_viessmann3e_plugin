@@ -30,8 +30,20 @@ OPEN3E_URL = "https://raw.githubusercontent.com/open3e/open3e/master/pyproject.t
 PIP_TIMEOUT = 300   # Sekunden
 HTTP_TIMEOUT = 10   # Sekunden
 
-_module_logger = logging.getLogger("open3e_client")
+_module_logger = logging.getLogger("client")
 _pip_lock = threading.Lock()  # nie zwei pip-Läufe gleichzeitig
+
+# Lokale Datentyp-Erweiterungen (Runtime-Overlay in O3Eclass.dataIdentifiers).
+# Eigener Import ist unabhängig von open3e und damit in der Anlaufphase sicher.
+# Relativ (Paketkontext) zuerst, absolut als Fallback (Standalone-Aufruf).
+try:
+    from .custom_dids import apply_custom_dids
+except ImportError:
+    try:
+        from custom_dids import apply_custom_dids
+    except ImportError:  # Plugin-Datei fehlt/beschädigt -> ohne lokale Erweiterungen weiterarbeiten
+        def apply_custom_dids(o3e) -> int:
+            return 0
 
 HAS_OPEN3E = False
 O3Eclass = None
@@ -192,6 +204,48 @@ def update_open3e_blocking() -> Tuple[bool, str]:
     return _run_pip_install(OPEN3E_PIP_SPEC, upgrade=True)
 
 
+# Reihenfolge: Abhängigkeiten vor Open3Eclass neu laden.
+_OPEN3E_SUBMODULES = (
+    "Open3Ecodecs",
+    "Open3Edatapoints",
+    "Open3Evariants",
+    "Open3Eenums",
+    "Open3Eclass",
+)
+
+
+def reload_open3e() -> Tuple[bool, str]:
+    """Lädt das open3e-Paket im laufenden Prozess neu, damit eine per pip
+    aktualisierte Version wirksam wird, ohne SmartHomeNG neu zu starten.
+
+    Schlägt der Reload fehl (z. B. weil Abhängigkeiten hart verdrahtet sind),
+    bleibt die Platten-Version die neue; ein SmartHomeNG-Neustart aktiviert sie
+    dann endgültig (siehe ``open3e_restart_required``).
+
+    Returns:
+        Tuple (ok, message).
+    """
+    global O3Eclass, LOADED_VERSION, HAS_OPEN3E
+
+    if not HAS_OPEN3E:
+        ok = _try_import_open3e()
+        return ok, ("open3e importiert" if ok else "open3e nicht importierbar")
+
+    try:
+        import importlib
+        for sub in _OPEN3E_SUBMODULES:
+            try:
+                importlib.reload(importlib.import_module(f"{OPEN3E_PACKAGE}.{sub}"))
+            except (ImportError, ModuleNotFoundError):
+                continue
+        module = importlib.import_module(f"{OPEN3E_PACKAGE}.Open3Eclass")
+        O3Eclass = module.O3Eclass
+        LOADED_VERSION = _installed_version()
+        return True, f"open3e im Prozess neu geladen ({LOADED_VERSION})"
+    except Exception as exc:  # noqa: BLE001 - bewusst breit für Reload-Fehler
+        return False, f"open3e-Reload fehlgeschlagen, SmartHomeNG-Neustart nötig: {exc}"
+
+
 # Import-Nebeneffekt: rein lesender Import-Versuch, KEIN pip / Netzwerk.
 # Eine etwaige Installation erfolgt bewusst erst über install_open3e_blocking().
 _try_import_open3e()
@@ -206,10 +260,7 @@ def _parse_pyproject_version(text: str) -> str:
         Versionsstring oder 'unknown' (z.B. bei dynamischer Version).
     """
     try:
-        try:
-            import tomllib            # Python 3.11+
-        except ModuleNotFoundError:
-            import tomli as tomllib   # pip install tomli
+        import tomllib            # Python 3.11+
     except ModuleNotFoundError:
         m = re.search(r'''^version\s*=\s*["']([^"']+)["']''', text, re.M)
         return m.group(1) if m else "unknown"
@@ -259,7 +310,7 @@ CallbackType = Callable[[int, str, Any], None]
 class Open3EClient:
     """Kompakter Wrapper um :class:`open3e.Open3Eclass.O3Eclass`."""
 
-    CLIENT_VERSION = '0.1.1'
+    CLIENT_VERSION = '0.1.2'
 
     # =========================================================================
     # LEBENSZYKLUS & VERBINDUNG (Lifecycle & Connection)
@@ -283,7 +334,7 @@ class Open3EClient:
         self.bus_name: str = bus
         self.devtype: Optional[str] = devtype
         self.e3_address: int = e3_address
-        self.logger: logging.Logger = logger or logging.getLogger("open3e_client")
+        self.logger: logging.Logger = logger or logging.getLogger("client")
 
         self.logger.debug(
             "Initialisiere Client für Bus='%s', devtype='%s', E3-Adresse=%s",
@@ -335,6 +386,7 @@ class Open3EClient:
         with self._conn_lock:
             try:
                 self.o3e = O3Eclass(can=self.bus_name, dev=self.devtype, ecutx=self.e3_address)
+                apply_custom_dids(self.o3e)
                 self._cached_data_identifiers = None
                 self._cached_list_dids = None
                 self._build_name_cache()

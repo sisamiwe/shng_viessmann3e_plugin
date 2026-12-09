@@ -138,7 +138,7 @@ class Open3EScanner:
             write_simul_file: Whether to write simulation data files (default: True).
         """
         self.bus_name: str = bus
-        self.logger: logging.Logger = logger or logging.getLogger("open3e_scanner")
+        self.logger: logging.Logger = logger or logging.getLogger("scanner")
         self.logger.debug("Open3EScanner initialisiert")
 
         self.write_simul_file: bool = write_simul_file
