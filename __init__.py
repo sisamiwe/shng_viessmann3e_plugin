@@ -41,18 +41,20 @@ from typing import Any, Dict, List, Tuple, Callable, Optional, Union
 from pathlib import Path
 from collections import defaultdict
 
-from .open3e_client import (
+from .client import (
     Open3EClient,
     open3e_available,
     install_open3e_blocking,
     update_open3e_blocking,
+    reload_open3e,
     open3e_installed_version,
     open3e_available_version,
     open3e_update_available,
     open3e_restart_required,
 )
-from .open3e_scanner import Open3EScanner
+from .scanner import Open3EScanner
 from .did_log_writer import DidLogWriter
+from .total_counters import EnergyTotalizer
 
 from lib.model.smartplugin import SmartPlugin
 from .webif import WebInterface
@@ -87,7 +89,7 @@ class Viessmann3E(SmartPlugin):
         ALLOW_MULTIINSTANCE (bool): Flag, ob Mehrfachinstanzen erlaubt sind.
     """
 
-    PLUGIN_VERSION = '0.1.4'
+    PLUGIN_VERSION = '0.1.7'
     ALLOW_MULTIINSTANCE = False
 
     DEFAULT_COB: int = 0x680
@@ -113,6 +115,13 @@ class Viessmann3E(SmartPlugin):
         self._pause_item_path = self.get_parameter_value('pause_item')
         self.read_all_at_init = bool(self.get_parameter_value('read_all_at_init'))
         self.open3e_update_check = bool(self.get_parameter_value('open3e_update_check'))
+
+        # Abgeleitete, monotone Gesamtzaehler fuer Energieverbraeuche.
+        self.enable_energy_totals = bool(self.get_parameter_value('enable_energy_totals'))
+        self.energy_total_read_cycle = int(self.get_parameter_value('energy_total_read_cycle') or 3600)
+        self._total_items: Dict[Tuple[int, str], List[Any]] = {}
+        self._total_source_ecus: set = set()
+        self._total_nexttime: Dict[int, float] = {}
 
         # State initialization
         self._pause_item = None
@@ -145,6 +154,15 @@ class Viessmann3E(SmartPlugin):
 
         # Init DidLogWriter
         self.did_log_writer = DidLogWriter(config_data_path=self.config_data_path, logger=self.logger)
+
+        # Init Energie-Gesamtzaehler (nur wenn Feature aktiv)
+        self.energy_totalizer: Optional[EnergyTotalizer] = None
+        if self.enable_energy_totals:
+            self.energy_totalizer = EnergyTotalizer(
+                config_data_path=self.config_data_path,
+                logger=self.logger,
+                crosscheck=bool(self.get_parameter_value('energy_total_crosscheck')),
+            )
 
         # Load Devices
         self.devices: Dict[int, Dict[str, Any]] = self.load_config()
@@ -233,13 +251,15 @@ class Viessmann3E(SmartPlugin):
 
             self.disconnect_from_devices()
             self.did_log_writer.flush()
+            if self.energy_totalizer is not None:
+                self.energy_totalizer.flush()
             self.scheduler_remove_all()
 
     def parse_item(self, item) -> Optional[Callable]:
         """Analysiert Item-Attribute beim Start von SmartHomeNG.
 
-        Liest die Item-Attribute `open3e_read_cycle`, `open3e_read_at_init`,
-        `open3e_write`, `open3e_read_after_write`, `open3e_ecu` etc. aus
+        Liest die Item-Attribute `viess3e_read_cycle`, `viess3e_read_at_init`,
+        `viess3e_write`, `viess3e_read_after_write`, `viess3e_ecu` etc. aus
         und registriert das Item (unterstützt kombiniertes Lesen und Schreiben).
 
         Args:
@@ -257,28 +277,33 @@ class Viessmann3E(SmartPlugin):
             return self.update_item
 
         # Sonderfall: Update All Trigger Item
-        open3e_update_all = self.get_iattr_value(item.conf, 'open3e_update_all')
-        if open3e_update_all:
-            self.logger.debug(f"parse_item: open3e_update_all auf {item.property.path}")
+        viess3e_update_all = self.get_iattr_value(item.conf, 'viess3e_update_all')
+        if viess3e_update_all:
+            self.logger.debug(f"parse_item: viess3e_update_all auf {item.property.path}")
             self.add_item(item, updating=True)
             return self.update_item
 
+        # Sonderfall: Abgeleiteter Energie-Gesamtzaehler (kein eigenes DID).
+        viess3e_total = self.get_iattr_value(item.conf, 'viess3e_total')
+        if viess3e_total:
+            return self._register_total_item(item, str(viess3e_total).strip().lower())
+
         # Attribute auslesen
-        open3e_read_at_init = bool(self.get_iattr_value(item.conf, 'open3e_read_at_init'))
-        open3e_read_cycle = int(self.get_iattr_value(item.conf, 'open3e_read_cycle') or 0)
-        open3e_write = bool(self.get_iattr_value(item.conf, 'open3e_write'))
-        open3e_read_after_write = int(self.get_iattr_value(item.conf, 'open3e_read_after_write') or 0)
+        viess3e_read_at_init = bool(self.get_iattr_value(item.conf, 'viess3e_read_at_init'))
+        viess3e_read_cycle = int(self.get_iattr_value(item.conf, 'viess3e_read_cycle') or 0)
+        viess3e_write = bool(self.get_iattr_value(item.conf, 'viess3e_write'))
+        viess3e_read_after_write = int(self.get_iattr_value(item.conf, 'viess3e_read_after_write') or 0)
         item_active: bool = True
 
         # Abbruch, wenn weder Lese- noch Schreibregel aktiv sind
-        if not (open3e_read_at_init or open3e_read_cycle > 0 or open3e_write):
+        if not (viess3e_read_at_init or viess3e_read_cycle > 0 or viess3e_write):
             return None
 
         # Setze read_at_init
-        open3e_read_at_init = open3e_read_at_init or self.read_all_at_init
+        viess3e_read_at_init = viess3e_read_at_init or self.read_all_at_init
 
         # ECU & DID verarbeiten
-        raw_ecu = self.get_iattr_value(item.conf, 'open3e_ecu')
+        raw_ecu = self.get_iattr_value(item.conf, 'viess3e_ecu')
         item_path = item.property.path
 
         # ECU als Integer parsen (oder Fallback verwenden)
@@ -289,7 +314,7 @@ class Viessmann3E(SmartPlugin):
             return None
 
         # DID auflösen
-        raw_did = self.get_iattr_value(item.conf, 'open3e_did')
+        raw_did = self.get_iattr_value(item.conf, 'viess3e_did')
         did, sub_path = self._resolve_did(raw_did)
 
         if did is None:
@@ -305,30 +330,30 @@ class Viessmann3E(SmartPlugin):
             item_active = False
 
         # Kombinierte Konfiguration erstellen
-        is_read_active = open3e_read_at_init or open3e_read_cycle > 0
-        nexttime = 0.0 if open3e_read_at_init else (self.shtime.now().timestamp() + open3e_read_cycle if open3e_read_cycle > 0 else 0.0)
+        is_read_active = viess3e_read_at_init or viess3e_read_cycle > 0
+        nexttime = 0.0 if viess3e_read_at_init else (self.shtime.now().timestamp() + viess3e_read_cycle if viess3e_read_cycle > 0 else 0.0)
 
         item_config = {
             'ecu': ecu,
             'did': did,
             'sub_path': sub_path,
             'read': is_read_active,
-            'read_cycle': open3e_read_cycle,
-            'read_init': open3e_read_at_init,
+            'read_cycle': viess3e_read_cycle,
+            'read_init': viess3e_read_at_init,
             'nexttime': nexttime,
-            'write': open3e_write,
-            'read_after_write': open3e_read_after_write,
+            'write': viess3e_write,
+            'read_after_write': viess3e_read_after_write,
             'active': item_active
         }
 
-        self.logger.debug(f"parse_item [READ={is_read_active}, WRITE={open3e_write}]: {item_path} -> {item_config}")
+        self.logger.debug(f"parse_item [READ={is_read_active}, WRITE={viess3e_write}]: {item_path} -> {item_config}")
 
         # Item EINMALIG registrieren
-        self.add_item(item, mapping=(ecu, did), config_data_dict=item_config, updating=open3e_write)
+        self.add_item(item, mapping=(ecu, did), config_data_dict=item_config, updating=viess3e_write)
         self._invalidate_filter_cache()
 
-        # Wenn open3e_write aktiv ist, muss update_item als Listener zurückgegeben werden
-        return self.update_item if open3e_write else None
+        # Wenn viess3e_write aktiv ist, muss update_item als Listener zurückgegeben werden
+        return self.update_item if viess3e_write else None
 
     def parse_logic(self, logic) -> None:
         """Verarbeitet Logiken (vom Plugin-Framework vorgegeben).
@@ -337,6 +362,64 @@ class Viessmann3E(SmartPlugin):
             logic: Das SmartHomeNG Logic-Objekt.
         """
         pass
+
+    def _register_total_item(self, item, art: str) -> None:
+        """Registriert ein Item als Ziel eines abgeleiteten Energie-Gesamtzaehlers.
+
+        Solche Items besitzen kein eigenes DID; sie werden vom Energie-Gesamt-
+        zaehler mit dem berechneten, monoton steigenden Stand (kWh) befuellt.
+
+        Args:
+            item: Das SmartHomeNG-Item.
+            art: Energieart ('heating', 'dhw', 'cooling' oder 'total').
+
+        Returns:
+            Immer None (Item wird nicht als Lese-/Schreib-Item registriert).
+        """
+        if self.energy_totalizer is None:
+            self.logger.warning(
+                f"Item '{item.property.path}' nutzt 'viess3e_total', aber das "
+                f"Feature 'enable_energy_totals' ist deaktiviert. Item wird ignoriert."
+            )
+            return None
+
+        if art not in ('heating_in', 'dhw_in', 'cooling_in', 'total_in',
+                       'heating_out', 'dhw_out', 'cooling_out', 'total_out'):
+            self.logger.warning(
+                f"Ungueltiger 'viess3e_total'-Wert '{art}' in {item.property.path} "
+                f"(erlaubt: heating_in/dhw_in/cooling_in/total_in, "
+                f"heating_out/dhw_out/cooling_out/total_out). "
+                f"Item wird uebersprungen."
+            )
+            return None
+
+        raw_ecu = self.get_iattr_value(item.conf, 'viess3e_ecu')
+        try:
+            ecu = int(str(raw_ecu), 0) if raw_ecu is not None else self.DEFAULT_COB
+        except (ValueError, TypeError):
+            self.logger.warning(f"ECU '{raw_ecu}' in {item.property.path} ungueltig. Item wird uebersprungen.")
+            return None
+
+        # Mehrere Items koennen dieselbe Energieart abbilden (z. B. an
+        # verschiedenen Stellen im Item-Baum) -> Liste je (ECU, Energieart).
+        self._total_items.setdefault((ecu, art), []).append(item)
+        # Fuer 'total' und Einzelarten werden die Aggregat-DIDs der ECU benoetigt.
+        self._total_source_ecus.add(ecu)
+        self.logger.debug(f"Energie-Gesamtzaehler-Item registriert: {item.property.path} -> ecu={ecu} art={art}")
+        return None
+
+    def _publish_totals(self, ecu: int, totals: Dict[str, float]) -> None:
+        """Setzt die registrierten Gesamtzaehler-Items einer ECU auf neue Werte."""
+        for art, value in totals.items():
+            items = self._total_items.get((ecu, art))
+            if not items:
+                continue
+            for item in items:
+                try:
+                    item(round(float(value), 1), caller=self.get_fullname())
+                except Exception as exc:
+                    self.logger.warning(f"Gesamtzaehler-Item '{item.property.path}' setzen fehlgeschlagen: {exc}")
+
 
     def update_item(self, item, caller=None, source=None, dest=None) -> None:
         """Callback wenn ein Item extern verändert wurde (z. B. durch KNX oder Logik).
@@ -362,7 +445,7 @@ class Viessmann3E(SmartPlugin):
         self.logger.info(f"update_item: '{item.property.path}' has been changed outside this plugin by caller '{self.callerinfo(caller, source)}'")
 
         # read all dids
-        if self.get_iattr_value(item.conf, 'open3e_update_all'):
+        if self.get_iattr_value(item.conf, 'viess3e_update_all'):
             self.logger.info("Update all Items called")
             self._schedule_poll_all()
             try:
@@ -371,7 +454,7 @@ class Viessmann3E(SmartPlugin):
                 self.logger.warning(f"Konnte Trigger-Item '{item.property.path}' nicht zurücksetzen: {exc}")
 
         # write to did
-        if self.get_iattr_value(item.conf, 'open3e_write'):
+        if self.get_iattr_value(item.conf, 'viess3e_write'):
             self.on_item_written(item, caller=caller, source=source, dest=dest)
 
     # =========================================================================
@@ -576,10 +659,23 @@ class Viessmann3E(SmartPlugin):
 
         Berechnet das kürzeste Lese-Intervall über alle konfigurierten Items und
         richtet einen passenden Scheduler-Task ein (Intervall = kürzester Zyklus / 2).
+
+        Energie-Gesamtzaehler-Items sind keine Lese-Items (sie beziehen ihr
+        Ergebnis aus den Quell-DIDs). Damit deren Werte dennoch periodisch
+        aktualisiert werden, fliesst ihr Lesezyklus in die Berechnung des
+        kürzesten Zyklus ein - auch dann, wenn sonst kein einziges Item mit
+        Lesezyklus existiert.
         """
         cycles = [self.get_item_config(item).get('read_cycle', 0)
                   for item in self.get_active_cyclic_items()]
         shortestcycle = min((c for c in cycles if c > 0), default=None)
+
+        if self.energy_totalizer is not None and self._total_source_ecus:
+            total_cycle = max(1, self.energy_total_read_cycle)
+            shortestcycle = total_cycle if shortestcycle is None else min(shortestcycle, total_cycle)
+            self.logger.info(
+                f'Energie-Gesamtzaehler aktiv: Quell-DIDs werden alle {total_cycle} sec gelesen.'
+            )
 
         if shortestcycle is not None:
             workercycle = max(1, int(shortestcycle / 2))
@@ -630,10 +726,38 @@ class Viessmann3E(SmartPlugin):
         if is_init:
             self._initial_item_read_done = True
 
+        # Energie-Gesamtzaehler: Quell-DIDs (548/565/566 + 923) nachziehen, auch
+        # wenn kein Item sie direkt mappt, damit die abgeleiteten Werte versorgt werden.
+        if self.energy_totalizer is not None and self._total_source_ecus:
+            self._extend_plan_with_totals(to_reads, currenttime, is_init)
+
         if self.logger.isEnabledFor(10):
             self.logger.debug("Following DIDs scheduled for reading: %s", {ecu: list(dids) for ecu, dids in to_reads.items()})
 
         return {ecu: list(dids) for ecu, dids in to_reads.items()}
+
+    def _extend_plan_with_totals(self, to_reads: Dict[int, set], currenttime: float, is_init: bool) -> None:
+        """Ergaenszt den Leseplan um die Quell-DIDs der Energie-Gesamtzaehler.
+
+        Fuer jede ECU, fuer die ein Gesamtzaehler-Item existiert, werden die
+        von ihr unterstuetzten Quell-DIDs (Aggregat- und Uhr-DIDs) bei Faelligkeit
+        ergaenzt. Der Zyklus ist ueber 'energy_total_read_cycle' konfigurierbar.
+
+        Args:
+            to_reads: Von build_read_plan aufgebrautes Dict {ecu: set(dids)}.
+            currenttime: Aktueller Zeitstempel (shtime.now().timestamp()).
+            is_init: True beim initialen Leselauf.
+        """
+        source_dids = self.energy_totalizer.source_dids
+        for ecu in self._total_source_ecus:
+            supported = self.devices.get(ecu, {}).get('dids', {})
+            needed = {did for did in source_dids if did in supported}
+            if not needed:
+                continue
+
+            if is_init or self._total_nexttime.get(ecu, 0.0) <= currenttime:
+                to_reads.setdefault(ecu, set()).update(needed)
+            self._total_nexttime[ecu] = currenttime + max(1, self.energy_total_read_cycle)
 
     def poll_all_data(self, ecu: Optional[int] = None) -> None:
         """Liest alle DIDs von allen oder einer spezifischen ECU."""
@@ -876,6 +1000,16 @@ class Viessmann3E(SmartPlugin):
                 if item_val is not None:
                     item(item_val, caller=self.get_fullname())
 
+            # Abgeleitete Energie-Gesamtzaehler aktualisieren (DID-unabhaengig
+            # von gemappten Items; der Totalizer braucht nur den dekodierten Wert).
+            if self.energy_totalizer is not None:
+                try:
+                    totals = self.energy_totalizer.observe(did_id, dev_addr, value)
+                    if totals:
+                        self._publish_totals(dev_addr, totals)
+                except Exception as exc:
+                    self.logger.error(f"Energie-Gesamtzaehler DID {did_id} fehlgeschlagen: {exc}")
+
         return handler
 
     def connect_to_devices(self) -> None:
@@ -1043,6 +1177,16 @@ class Viessmann3E(SmartPlugin):
     def scanner_version(self) -> str:
         """Version des genutzten Open3EScanner (für WebIF/Debugging)."""
         return Open3EScanner.SCANNER_VERSION
+
+    @property
+    def open3e_client_version(self) -> str:
+        """Installierte Version der Open3E-Bibliothek (Client) (für WebIF/Debugging)."""
+        return open3e_installed_version()
+
+    @property
+    def open3e_clientlib_version(self) -> str:
+        """Version des Plugin-Wrappers client.py (Open3EClient.CLIENT_VERSION)."""
+        return Open3EClient.CLIENT_VERSION
 
     # =========================================================================
     # SCANNER / ENTDECKUNG
@@ -1279,8 +1423,9 @@ class Viessmann3E(SmartPlugin):
     def update_open3e(self) -> str:
         """Aktualisiert open3e im Hintergrund-Thread auf die verfügbare Version.
 
-        Die neue Version liegt danach auf der Platte; damit sie im laufenden
-        Prozess aktiv wird, ist ein Neustart von SmartHomeNG erforderlich
+        Nach erfolgreichem pip-Update wird open3e im laufenden Prozess neu
+        geladen (``reload_open3e``). Schlägt der Reload fehl, ist ein Neustart
+        von SmartHomeNG erforderlich, damit die neue Version aktiv wird
         (siehe ``restart_required``).
 
         Returns:
@@ -1296,13 +1441,14 @@ class Viessmann3E(SmartPlugin):
             try:
                 ok, msg = update_open3e_blocking()
                 if ok:
-                    if open3e_restart_required():
+                    self.logger.info("open3e aktualisiert. (pip: %s)", msg[-300:])
+                    reload_ok, reload_msg = reload_open3e()
+                    self.logger.info(reload_msg)
+                    if not reload_ok:
                         self.logger.warning(
-                            "open3e aktualisiert; SmartHomeNG neu starten, damit die "
-                            "neue Version aktiv wird. (pip: %s)", msg[-300:]
+                            "open3e-Reload fehlgeschlagen; SmartHomeNG neu starten, "
+                            "damit die neue Version aktiv wird. (siehe restart_required)"
                         )
-                    else:
-                        self.logger.info("open3e aktualisiert. (pip: %s)", msg[-300:])
                 else:
                     self.logger.error("Aktualisierung von open3e fehlgeschlagen: %s", msg)
             except Exception as ex:
@@ -1322,3 +1468,71 @@ class Viessmann3E(SmartPlugin):
             return f"Fehler: {ex}"
 
         return "Aktualisierung von open3e wurde im Hintergrund gestartet."
+
+    def update_and_rescan(self) -> str:
+        """Aktualisiert open3e, lädt es neu, startet das Plugin neu und scannt die Geräte.
+
+        Lässt sich nur anstoßen, wenn tatsächlich eine neuere open3e-Version
+        auf GitHub verfügbar ist. Läuft komplett im Hintergrund-Thread; der
+        Aufrufer (WebIF) erhält sofort eine Statusmeldung.
+
+        Ablauf:
+            1. pip-Update auf die verfügbare Version (blockierend im Thread).
+            2. open3e im laufenden Prozess neu laden.
+            3. ``depict_system()``: stoppt das Plugin, scannt den CAN-Bus,
+               lädt die Konfiguration neu und startet das Plugin wieder.
+
+        Returns:
+            str: Statusmeldung (trifft sofort ein, da nicht blockierend).
+        """
+        if not open3e_available():
+            return "open3e ist nicht installiert - bitte zuerst installieren."
+
+        installed = open3e_installed_version()
+        available = open3e_available_version()
+        if not open3e_update_available(installed, available):
+            return f"Keine neuere open3e-Version verfügbar (installiert: {installed})."
+
+        if not self._install_lock.acquire(blocking=False):
+            return "Es läuft bereits eine open3e-Installation/-Aktualisierung."
+
+        def _worker() -> None:
+            try:
+                ok, msg = update_open3e_blocking()
+                if not ok:
+                    self.logger.error(f"open3e-Update fehlgeschlagen: {msg[-300:]}")
+                    return
+
+                self.logger.info(f"open3e aktualisiert ({installed} -> {available}).")
+                reload_ok, reload_msg = reload_open3e()
+                self.logger.info(reload_msg)
+                if not reload_ok:
+                    self.logger.warning(
+                        "open3e-Reload fehlgeschlagen; SmartHomeNG neu starten, "
+                        "damit die neue Version vollständig aktiv wird."
+                    )
+
+                # Scanner/Lifecycle an neue Version anpassen
+                self.scanner = None
+                self._open3e_available_version = available
+                self._open3e_update_available = False
+
+                # stoppt das Plugin, scannt und startet es wieder
+                self.depict_system()
+            except Exception as ex:
+                self.logger.error(f"Fehler bei open3e-Update + Scan: {ex}", exc_info=True)
+            finally:
+                self._install_lock.release()
+
+        try:
+            threading.Thread(
+                target=_worker,
+                name=f"{self.get_fullname()}-update-rescan",
+                daemon=True,
+            ).start()
+        except Exception as ex:
+            self._install_lock.release()
+            self.logger.error(f"Update+Scan-Thread konnte nicht gestartet werden: {ex}")
+            return f"Fehler: {ex}"
+
+        return f"open3e-Update ({installed} -> {available}) mit Neustart und Gerätescan gestartet."

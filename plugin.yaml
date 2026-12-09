@@ -4,7 +4,7 @@
 # Metadata for the Smart-Plugin
 plugin:
     # Global plugin attributes
-    type: interface                 # plugin type (gateway, interface, protocol, system, web)
+    type: gateway                   # plugin type (gateway, interface, protocol, system, web)
     description:
         de: 'Lesen und Schreiben von Werten einer Viessmann Heizung mit Open3E'
         en: 'Read and write data of a Viessmann heating system using OPen3E'
@@ -12,11 +12,12 @@ plugin:
     tester:
     keywords: viessmann  open3e
     state: ready                    # change to ready when done with development
-    version: 0.1.4                  # Plugin version
+    version: 0.1.7                  # Plugin version
     sh_minversion: 2.0.0            # minimum shNG version to use this plugin
     py_minversion: 3.12
     multi_instance: false           # plugin supports multi instance
     restartable: true
+    configuration_needed: false     # Plugin ist ohne Konfiguration lauffaehig (automatischer Scan)
     classname: Viessmann3E               # class containing the plugin
     support: 
 
@@ -57,49 +58,76 @@ parameters:
             de: 'Prüft einmal täglich, ob eine neue open3e-Version verfügbar ist'
             en: 'Checks once a day whether a new open3e version is available'
 
+    enable_energy_totals:
+        type: bool
+        default: false
+        description:
+            de: 'Erzeugt aus den Zeitraum-Zaehlern monotone, stets steigende Gesamtzaehler (kWh) je Energieart'
+            en: 'Derives monotonic, ever-increasing total counters (kWh) per energy type from the period counters'
+
+    energy_total_read_cycle:
+        type: int
+        default: 3600
+        description:
+            de: 'Leseintervall (s) fuer die Quell-DIDs der Gesamtzaehler (548/565/566 und Uhr 923)'
+            en: 'Read interval (s) for the total-counter source DIDs (548/565/566 and clock 923)'
+
+    energy_total_crosscheck:
+        type: bool
+        default: true
+        description:
+            de: 'Jahresmatrizen (1316/1333) gegen die Aggregate pruefen und bei Abweichung warnen'
+            en: 'Cross-check year matrices (1316/1333) against the aggregates and warn on divergence'
+
 item_attributes:
-    open3e_ecu:
+    viess3e_ecu:
         type: str
         description:
             de: 'Konfiguriert die ECU (Geräte-ID) des Gerätes'
             en: 'Configures the ECU (device ID) of the device'
 
-    open3e_did:
+    viess3e_did:
         type: str
         description:
             de: 'Konfiguriert die Datenpunkt-ID (DID) des Items und ggf. den Pfad zu einem verschachtelten Wert im JSON-Response der Heizung'
             en: 'Configures the data point ID (DID) of the item and optionally the path to a nested value in the JSON response of the heating system'
 
-    open3e_write:
+    viess3e_write:
         type: bool
         description:
             de: 'Änderung des Items wird mit konfiguriertem DID an die Heizung geschickt'
             en: 'Changes to this item result in sending the configured DID to the heating system'
 
-    open3e_read_after_write:
+    viess3e_read_after_write:
         type: int
         description:
             de: 'Konfiguriert eine Verzögerung in Sekunden nachdem ein Lesekommando nach einem Schreibkommando an die Heizung geschickt wird'
             en: 'Configures delay in seconds to issue a read command after write command'
 
-    open3e_read_cycle:
+    viess3e_read_cycle:
         type: int
         description:
             de: 'Liest Wert mit konfiguriertem DID im Intervall aus.'
             en: 'The item value should be read by using the configured DID'
 
-    open3e_read_at_init:
+    viess3e_read_at_init:
         type: bool
         default: False
         description:
             de: 'Konfiguriert, ob der Wert initialisiert werden soll'
             en: 'Configures to initialize the item value with the value'
 
-    open3e_update_all:
+    viess3e_update_all:
         type: bool
         description:
             de: 'Liest alle konfigurierten Items neu, wenn es auf True gesetzt wird'
             en: 'Triggers reading of all configured items if set to True'
+
+    viess3e_total:
+        type: str
+        description:
+            de: 'Leitet einen monoton steigenden Gesamtzaehler (kWh) ab. Werte: heating_in, dhw_in, cooling_in, total_in (verbrauchte Energie) sowie heating_out, dhw_out, cooling_out, total_out (erzeugte Waerme). Benötigt enable_energy_totals und ein viess3e_ecu.'
+            en: 'Derives a monotonic total counter (kWh). Values: heating_in, dhw_in, cooling_in, total_in (consumed energy) plus heating_out, dhw_out, cooling_out, total_out (generated heat). Requires enable_energy_totals and a viess3e_ecu.'
 
 item_structs:
 
@@ -113,49 +141,49 @@ item_structs:
         power_ist:
             name_: Pumpe {..:_circuit} Status-Ist
             type: bool
-            open3e_ecu: ..:_ecu
-            open3e_did_: "{..:_did}.PowerState"
-            open3e_read_cycle: ..:_read_cycle
+            viess3e_ecu: ..:_ecu
+            viess3e_did_: "{..:_did}.PowerState"
+            viess3e_read_cycle: ..:_read_cycle
             _did_desc: MixerOneCircuitPump.PowerState
 
         power_soll:
             name_: Pumpe {..:_circuit} Status-Soll
             type: bool
-            open3e_ecu: ..:_ecu
-            open3e_did_: "{..:_did}.TargetPowerState"
-            open3e_read_cycle: ..:_read_cycle
+            viess3e_ecu: ..:_ecu
+            viess3e_did_: "{..:_did}.TargetPowerState"
+            viess3e_read_cycle: ..:_read_cycle
             _did_desc: MixerOneCircuitPump.TargetPowerState
 
         drehzahl_ist:
             name_: Pumpe {..:_circuit} Drehzahl-Ist
             type: num
-            open3e_ecu: ..:_ecu
-            open3e_did_: "{..:_did}.ActualValue"
-            open3e_read_cycle: ..:_read_cycle
+            viess3e_ecu: ..:_ecu
+            viess3e_did_: "{..:_did}.ActualValue"
+            viess3e_read_cycle: ..:_read_cycle
             _did_desc: MixerOneCircuitPump.ActualValue
 
         drehzahl_soll:
             name_: Pumpe {..:_circuit} Drehzahl-Soll
             type: num
-            open3e_ecu: ..:_ecu
-            open3e_did_: "{..:_did}.TargetValue"
-            open3e_read_cycle: ..:_read_cycle
+            viess3e_ecu: ..:_ecu
+            viess3e_did_: "{..:_did}.TargetValue"
+            viess3e_read_cycle: ..:_read_cycle
             _did_desc: MixerOneCircuitPump.TargetValue
 
         fehlerstatus:
             name_: Pumpe {..:_circuit} Fehlerstatus
             type: bool
-            open3e_ecu: ..:_ecu
-            open3e_did_: "{..:_did}.ErrorState"
-            open3e_read_cycle: ..:_read_cycle
+            viess3e_ecu: ..:_ecu
+            viess3e_did_: "{..:_did}.ErrorState"
+            viess3e_read_cycle: ..:_read_cycle
             _did_desc: MixerOneCircuitPump.ErrorState
 
         raw:
             name_: Pumpe {..:_circuit} Rohwert
             type: dict
-            open3e_ecu: ..:_ecu
-            open3e_did: ..:_did
-            open3e_read_cycle: ..:_read_cycle
+            viess3e_ecu: ..:_ecu
+            viess3e_did: ..:_did
+            viess3e_read_cycle: ..:_read_cycle
             _did_desc: MixerOneCircuitPump
 
     mischer:
@@ -168,25 +196,25 @@ item_structs:
         position_ist:
             name_: Mischerpostion {..:_circuit} Ist
             type: num
-            open3e_ecu: ..:_ecu
-            open3e_did_: "{..:_did}.Actual"
-            open3e_read_cycle: ..:_read_cycle
+            viess3e_ecu: ..:_ecu
+            viess3e_did_: "{..:_did}.Actual"
+            viess3e_read_cycle: ..:_read_cycle
             _did_desc: MixerOneCircuitThreeWayValvePositionPercent.Actual
 
         position_soll:
             name_: Mischerpostion {..:_circuit} Soll
             type: num
-            open3e_ecu: ..:_ecu
-            open3e_did_: "{..:_did}.ActuatorSetpoint"
-            open3e_read_cycle: ..:_read_cycle
+            viess3e_ecu: ..:_ecu
+            viess3e_did_: "{..:_did}.ActuatorSetpoint"
+            viess3e_read_cycle: ..:_read_cycle
             _did_desc: MixerOneCircuitThreeWayValvePositionPercent.Setpoint
 
         raw:
             name_: Mischerpostion {..:_circuit} Rohwert
             type: dict
-            open3e_ecu: ..:_ecu
-            open3e_did: ..:_did
-            open3e_read_cycle: ..:_read_cycle
+            viess3e_ecu: ..:_ecu
+            viess3e_did: ..:_did
+            viess3e_read_cycle: ..:_read_cycle
             _did_desc: MixerOneCircuitThreeWayValvePositionPercent
 
     heizkurve:
@@ -199,36 +227,36 @@ item_structs:
         neigung:
             name_: Heizkurve {..:_circuit} Neigung
             type: num
-            open3e_write: true
-            open3e_ecu: ..:_ecu
-            open3e_did_: "{..:_did}.Gradient"
-            open3e_read_cycle: ..:_read_cycle
+            viess3e_write: true
+            viess3e_ecu: ..:_ecu
+            viess3e_did_: "{..:_did}.Gradient"
+            viess3e_read_cycle: ..:_read_cycle
             _did_desc: MixerTwoCircuitCentralHeatingCurve.Gradient
 
         niveau:
             name_: Heizkurve {..:_circuit} Niveau
             type: num
-            open3e_write: true
-            open3e_ecu: ..:_ecu
-            open3e_did_: "{..:_did}.Level"
-            open3e_read_cycle: ..:_read_cycle
+            viess3e_write: true
+            viess3e_ecu: ..:_ecu
+            viess3e_did_: "{..:_did}.Level"
+            viess3e_read_cycle: ..:_read_cycle
             _did_desc: MixerTwoCircuitCentralHeatingCurve.Level
 
         basispunkt:
             name_: Heizkurve {..:_circuit} Basispunkt
             type: num
-            open3e_write: true
-            open3e_ecu: ..:_ecu
-            open3e_did_: "{..:_did}.BasePoint"
-            open3e_read_cycle: ..:_read_cycle
+            viess3e_write: true
+            viess3e_ecu: ..:_ecu
+            viess3e_did_: "{..:_did}.BasePoint"
+            viess3e_read_cycle: ..:_read_cycle
             _did_desc: MixerTwoCircuitCentralHeatingCurve.BasePoint
 
         raw:
             name_: Heizkurve {..:_circuit} Rohwert
             type: dict
-            open3e_ecu: ..:_ecu
-            open3e_did: ..:_did
-            open3e_read_cycle: ..:_read_cycle
+            viess3e_ecu: ..:_ecu
+            viess3e_did: ..:_did
+            viess3e_read_cycle: ..:_read_cycle
             _did_desc: MixerTwoCircuitCentralHeatingCurve
 
     dtc_list:
@@ -258,9 +286,9 @@ item_structs:
         raw:
             name: 'Rohdaten der {_msg_type}meldungen'
             type: dict
-            open3e_ecu: '..:_ecu'
-            open3e_did: '..:_did'
-            open3e_read_cycle: 600
+            viess3e_ecu: '..:_ecu'
+            viess3e_did: '..:_did'
+            viess3e_read_cycle: 600
             on_update:
             - '.. = value["Count"]'
             - '..meldungen = value["ListEntries"]'
@@ -297,30 +325,106 @@ item_structs:
         aktueller_monat:
             name: '{_nrg_name} aktueller Monat'
             type: num
-            open3e_ecu: '..:_ecu'
-            open3e_did_: '..:{_did_month}.CurrentMonth'
-            open3e_read_cycle: 86400
+            viess3e_ecu: '..:_ecu'
+            viess3e_did_: '..:{_did_month}.CurrentMonth'
+            viess3e_read_cycle: 86400
 
         letzter_monat:
             name: '{_nrg_name} letzter Monat'
             type: num
-            open3e_ecu: '..:_ecu'
-            open3e_did_: '..:{_did_month}.LastMonth'
-            open3e_read_cycle: 86400
+            viess3e_ecu: '..:_ecu'
+            viess3e_did_: '..:{_did_month}.LastMonth'
+            viess3e_read_cycle: 86400
 
         aktuelles_jahr:
             name: '{_nrg_name} aktuelles Jahr'
             type: num
-            open3e_ecu: '..:_ecu'
-            open3e_did_: '..:{_did_year}.CurrentYear'
-            open3e_read_cycle: 86400
+            viess3e_ecu: '..:_ecu'
+            viess3e_did_: '..:{_did_year}.CurrentYear'
+            viess3e_read_cycle: 86400
 
         letztes_jahr:
             name: '{_nrg_name} letztes Jahr'
             type: num
-            open3e_ecu: '..:_ecu'
-            open3e_did: '..:{_did_year}.LastYear'
-            open3e_read_cycle: 86400
+            viess3e_ecu: '..:_ecu'
+            viess3e_did: '..:{_did_year}.LastYear'
+            viess3e_read_cycle: 86400
+
+    energy_totals:
+        # =============================================================================
+        # Zweck:
+        #   Monoton steigende Gesamtzähler (kWh) für die Energie, abgeleitet
+        #   aus den Zeitzählern. Zwei getrennte Gruppen:
+        #   - Verbrauch (Eingang):  Heizen, Warmwasser, Kühlen + Summe
+        #   - Erzeugung (Ausgang):   Heizen, Warmwasser, Kühlen + Wärme-Summe
+        #   Quell-DIDs: Verbrauch 548/565/566, Erzeugung 1211/1391/2529.
+        #   Benötigt das Plugin-Feature 'enable_energy_totals'.
+        #
+        # In der Anwendung zu setzen:
+        #   _ecu
+        #       Relative Referenz auf die ECU.
+        #
+        # Beispiel:
+        #   energie_gesamt:
+        #       _ecu: '...:_ecu1'
+        #       struct: my.vitocal_250a.energy_totals
+        # =============================================================================
+        heizen_verbrauch:
+            name: 'Verbrauch Heizenergie gesamt'
+            type: num
+
+            viess3e_ecu: '..:_ecu'
+            viess3e_total: heating_in
+            database: '..:_database'
+
+        warmwasser_verbrauch:
+            name: 'Verbrauch Warmwasserenergie gesamt'
+            type: num
+            viess3e_ecu: '..:_ecu'
+            viess3e_total: dhw_in
+            database: '..:_database'
+
+        kuehlen_verbrauch:
+            name: 'Verbrauch Kühlenergie gesamt'
+            type: num
+            viess3e_ecu: '..:_ecu'
+            viess3e_total: cooling_in
+            database: '..:_database'
+
+        gesamt_verbrauch:
+            name: 'Verbrauch Energie gesamt'
+            type: num
+            viess3e_ecu: '..:_ecu'
+            viess3e_total: total_in
+            database: '..:_database'
+
+        heizen_erzeugung:
+            name: 'Erzeugung Heizenergie gesamt'
+            type: num
+            viess3e_ecu: '..:_ecu'
+            viess3e_total: heating_out
+            database: '..:_database'
+
+        warmwasser_erzeugung:
+            name: 'Erzeugung Warmwasserenergie gesamt'
+            type: num
+            viess3e_ecu: '..:_ecu'
+            viess3e_total: dhw_out
+            database: '..:_database'
+
+        kuehlen_erzeugung:
+            name: 'Erzeugung Kühlenergie gesamt'
+            type: num
+            viess3e_ecu: '..:_ecu'
+            viess3e_total: cooling_out
+            database: '..:_database'
+
+        gesamt_erzeugung:
+            name: 'Erzeugung Wärme gesamt'
+            type: num
+            viess3e_ecu: '..:_ecu'
+            viess3e_total: total_out
+            database: '..:_database'
 
     energy_meter_three_phase:
         # =============================================================================
@@ -353,44 +457,44 @@ item_structs:
         leistung_l1:
             name: '{_counter_name} Leistung L1'
             type: num
-            open3e_ecu: '..:_ecu'
-            open3e_did_: '..:{_did}.PowerL1'
-            open3e_read_cycle: 30
+            viess3e_ecu: '..:_ecu'
+            viess3e_did_: '..:{_did}.PowerL1'
+            viess3e_read_cycle: 30
 
         leistung_l2:
             name: '{_counter_name} Leistung L2'
             type: num
-            open3e_ecu: '..:_ecu'
-            open3e_did_: '..:{_did}.PowerL2'
-            open3e_read_cycle: 30
+            viess3e_ecu: '..:_ecu'
+            viess3e_did_: '..:{_did}.PowerL2'
+            viess3e_read_cycle: 30
 
         leistung_l3:
             name: '{_counter_name} Leistung L3'
             type: num
-            open3e_ecu: '..:_ecu'
-            open3e_did_: '..:{_did}.PowerL3'
-            open3e_read_cycle: 30
+            viess3e_ecu: '..:_ecu'
+            viess3e_did_: '..:{_did}.PowerL3'
+            viess3e_read_cycle: 30
 
         spannung_l1:
             name: '{_counter_name} Spannung L1'
             type: num
-            open3e_ecu: '..:_ecu'
-            open3e_did_: '..:{_did}.VoltageL1'
-            open3e_read_cycle: 60
+            viess3e_ecu: '..:_ecu'
+            viess3e_did_: '..:{_did}.VoltageL1'
+            viess3e_read_cycle: 60
 
         spannung_l2:
             name: '{_counter_name} Spannung L2'
             type: num
-            open3e_ecu: '..:_ecu'
-            open3e_did_: '..:{_did}.VoltageL2'
-            open3e_read_cycle: 60
+            viess3e_ecu: '..:_ecu'
+            viess3e_did_: '..:{_did}.VoltageL2'
+            viess3e_read_cycle: 60
 
         spannung_l3:
             name: '{_counter_name} Spannung L3'
             type: num
-            open3e_ecu: '..:_ecu'
-            open3e_did_: '..:{_did}.VoltageL3'
-            open3e_read_cycle: 60
+            viess3e_ecu: '..:_ecu'
+            viess3e_did_: '..:{_did}.VoltageL3'
+            viess3e_read_cycle: 60
 
     heizkreis:
         # =============================================================================
@@ -436,9 +540,9 @@ item_structs:
 
         name:
             type: str
-            open3e_ecu: '..:_ecu'
-            open3e_did: '..:_did_name'
-            open3e_read_cycle: 86400
+            viess3e_ecu: '..:_ecu'
+            viess3e_did: '..:_did_name'
+            viess3e_read_cycle: 86400
 
         vorlauf_ist:
             name_: '{..:_circuit} Vorlauftemperatur Ist'
@@ -455,25 +559,25 @@ item_structs:
         vorlauf_soll:
             name_: '{..:_circuit} Vorlauftemperatur Soll'
             type: num
-            open3e_write: true
-            open3e_ecu: '..:_ecu'
-            open3e_did: '..:_did_flow_target'
-            open3e_read_cycle: 60
+            viess3e_write: true
+            viess3e_ecu: '..:_ecu'
+            viess3e_did: '..:_did_flow_target'
+            viess3e_read_cycle: 60
 
         vorlauf_min_max:
             name: '{..:_circuit} Vorlauftemperatur Grenzen'
             type: dict
-            open3e_ecu: '..:_ecu'
-            open3e_did: '..:_did_flow_minmax'
-            open3e_read_cycle: 3600
+            viess3e_ecu: '..:_ecu'
+            viess3e_did: '..:_did_flow_minmax'
+            viess3e_read_cycle: 3600
 
         vorlauf_soll_extern:
             name_: '{..:_circuit} Vorlauf Sollwert extern'
             type: num
-            open3e_write: true
-            open3e_ecu: '..:_ecu'
-            open3e_did_: '{..:_did_flow_target_external}'
-            open3e_read_cycle: 60
+            viess3e_write: true
+            viess3e_ecu: '..:_ecu'
+            viess3e_did_: '{..:_did_flow_target_external}'
+            viess3e_read_cycle: 60
             _did_desc: ExternalMixerOneCircuitFixedValueTargetTemperatureSetpoint
 
         ruecklauf_ist:
@@ -506,39 +610,39 @@ item_structs:
             komfort:
                 name_: '{...:_circuit} Komforttemperatur'
                 type: num
-                open3e_ecu: '...:_ecu'
-                open3e_did_: '{...:_did_room_setpoints}.Comfort'
-                open3e_read_cycle: ..:_read_cycle
+                viess3e_ecu: '...:_ecu'
+                viess3e_did_: '{...:_did_room_setpoints}.Comfort'
+                viess3e_read_cycle: ..:_read_cycle
 
             standard:
                 name_: '{...:_circuit} Standardtemperatur'
                 type: num
-                open3e_ecu: '...:_ecu'
-                open3e_did_: '{...:_did_room_setpoints}.Standard'
-                open3e_read_cycle: ..:_read_cycle
+                viess3e_ecu: '...:_ecu'
+                viess3e_did_: '{...:_did_room_setpoints}.Standard'
+                viess3e_read_cycle: ..:_read_cycle
 
             reduziert:
                 name_: '{...:_circuit} reduzierte Temperatur'
                 type: num
-                open3e_ecu: '...:_ecu'
-                open3e_did_: '{...:_did_room_setpoints}.Reduced'
-                open3e_read_cycle: ..:_read_cycle
+                viess3e_ecu: '...:_ecu'
+                viess3e_did_: '{...:_did_room_setpoints}.Reduced'
+                viess3e_read_cycle: ..:_read_cycle
 
             raw:
                 name_: '{...:_circuit} Raumtemperatur-Sollwerte'
                 type: dict
-                open3e_ecu: '...:_ecu'
-                open3e_did: ...:_did_room_setpoints
-                open3e_read_cycle: ..:_read_cycle
+                viess3e_ecu: '...:_ecu'
+                viess3e_did: ...:_did_room_setpoints
+                viess3e_read_cycle: ..:_read_cycle
                 _did_desc: MixerOneCircuitRoomTemperatureSetpoints
         
         # TODO: nicht decodiert 'ff00000004'
         luftfeuchtigkeit:
             name: '{_circuit} relative Luftfeuchtigkeit'
             type: str
-            open3e_ecu: '..:_ecu'
-            open3e_did: '..:_did_humidity'
-            open3e_read_cycle: 300
+            viess3e_ecu: '..:_ecu'
+            viess3e_did: '..:_did_humidity'
+            viess3e_read_cycle: 300
             _did_desc: MixerOneCircuitRoomAirHumiditySensor
 
         betriebsmodus:
@@ -553,10 +657,10 @@ item_structs:
             raw:
                 name: '{...:_circuit} Betriebsmodus'
                 type: dict
-                open3e_write: true
-                open3e_ecu: '...:_ecu'
-                open3e_did: ...:_did_external_mode
-                open3e_read_cycle: 60
+                viess3e_write: true
+                viess3e_ecu: '...:_ecu'
+                viess3e_did: ...:_did_external_mode
+                viess3e_read_cycle: 60
                 _did_desc: ExternalMixerOneCircuitTargetOperationMode
                 on_update: 
                   - ..soll = sh..lookup().get(sh..().get('Mode', 0), 'undefined')
@@ -578,9 +682,9 @@ item_structs:
             raw:
                 name_: '{...:_circuit} Betriebsprogramm'
                 type: dict
-                open3e_ecu: '...:_ecu'
-                open3e_did_: '{...:_did_operation_state}'
-                open3e_read_cycle: 60
+                viess3e_ecu: '...:_ecu'
+                viess3e_did_: '{...:_did_operation_state}'
+                viess3e_read_cycle: 60
                 _did_desc: MixerOneCircuitOperationState
 
                 on_update: 
@@ -592,17 +696,17 @@ item_structs:
                 name: '{...:_circuit} Urlaubsphase'
                 description: HolidayPhase
                 type: dict
-                open3e_did: '...:_did_holiday'
-                open3e_ecu: '...:_ecu'
-                open3e_read_cycle: 3600
+                viess3e_did: '...:_did_holiday'
+                viess3e_ecu: '...:_ecu'
+                viess3e_read_cycle: 3600
 
             urlaubsphase_zuhause:
                 name: '{...:_circuit} Urlaub-Zuhause Phase'
                 description: HolidayAtHomePhase
                 type: dict
-                open3e_did: '...:_did_holiday_at_home'
-                open3e_ecu: '...:_ecu'
-                open3e_read_cycle: 3600
+                viess3e_did: '...:_did_holiday_at_home'
+                viess3e_ecu: '...:_ecu'
+                viess3e_read_cycle: 3600
 
         pumpe:
             _ecu: '..:_ecu'
@@ -630,20 +734,20 @@ item_structs:
             aktiv:
                 name: '{_circuit} Sommersparschaltung aktiv'
                 type: bool
-                open3e_ecu: '...:_ecu'
-                open3e_did_: '{...:_did_summer_saving}.State'
-                open3e_read_cycle: 3600
-                open3e_write: true
-                open3e_read_after_write: 5
+                viess3e_ecu: '...:_ecu'
+                viess3e_did_: '{...:_did_summer_saving}.State'
+                viess3e_read_cycle: 3600
+                viess3e_write: true
+                viess3e_read_after_write: 5
 
             heizgrenze:
                 name: '{_circuit} Sommersparschwelle Heizgrenze'
                 type: num
-                open3e_ecu: '...:_ecu'
-                open3e_did_: '{...:_did_summer_saving}.Temperature'
-                open3e_read_cycle: 3600
-                open3e_write: true
-                open3e_read_after_write: 5
+                viess3e_ecu: '...:_ecu'
+                viess3e_did_: '{...:_did_summer_saving}.Temperature'
+                viess3e_read_cycle: 3600
+                viess3e_write: true
+                viess3e_read_after_write: 5
 
     sensor_full:
         # =============================================================================
@@ -685,9 +789,9 @@ item_structs:
         raw:
             name_: '{..:name} Raw'
             type: dict
-            open3e_ecu: ..:_ecu
-            open3e_did: ..:_did
-            open3e_read_cycle: ..:_read_cycle
+            viess3e_ecu: ..:_ecu
+            viess3e_did: ..:_did
+            viess3e_read_cycle: ..:_read_cycle
             _did_desc: ..:_did_desc
             on_update:
             - .. = value.get("Actual")
@@ -721,9 +825,9 @@ item_structs:
         raw:
             name_: '{..:name} - Raw'
             type: dict
-            open3e_ecu: ..:_ecu
-            open3e_did: ..:_did
-            open3e_read_cycle: ..:_read_cycle
+            viess3e_ecu: ..:_ecu
+            viess3e_did: ..:_did
+            viess3e_read_cycle: ..:_read_cycle
             _did_desc: ..:_did_desc
             on_update:
             - .. = value.get("Actual")
@@ -806,5 +910,11 @@ plugin_functions:
     update_open3e:
         type: str
         description:
-            de: 'Aktualisiert die open3e-Bibliothek im Hintergrund (Neustart von SmartHomeNG erforderlich)'
-            en: 'Updates the open3e library in the background (SmartHomeNG restart required)'
+            de: 'Aktualisiert die open3e-Bibliothek im Hintergrund und lädt sie im laufenden Prozess neu; ein SmartHomeNG-Neustart ist nur nötig, falls der Reload fehlschlägt'
+            en: 'Updates the open3e library in the background and reloads it in the running process; a SmartHomeNG restart is only required if the reload fails'
+
+    update_and_rescan:
+        type: str
+        description:
+            de: 'Aktualisiert open3e (nur wenn eine neuere Version verfügbar ist), lädt die Bibliothek neu, startet das Plugin neu und führt anschließend einen Gerätescan durch'
+            en: 'Updates open3e (only when a newer version is available), reloads the library, restarts the plugin and then runs a device scan'
