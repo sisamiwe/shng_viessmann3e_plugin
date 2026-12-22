@@ -188,21 +188,34 @@
   });
 </script>
 <script>
+  // Nur sichtbare, geänderte Zellen anfassen. shngInsertText() baut je Zelle das
+  // Tabellenlayout neu auf, das ist bei über tausend Werten zu langsam.
+  function updateCell(table, id, value, highlight) {
+    var cell = document.getElementById(id);    // null: Zeile ist nicht auf der Seite
+    if (!cell || value === null || typeof value === 'undefined') { return; }
+    var text = String(value);
+    if (cell.textContent.trim() === text.trim()) { return; }
+    cell.textContent = text;
+    table.cell(cell).invalidate('dom');
+    if (highlight) {
+      cell.classList.add('shng_effect_highlight');
+      setTimeout(function () { cell.classList.remove('shng_effect_highlight'); }, 5000);
+    }
+  }
+
   function handleUpdatedData(response, dataSet=null) {
     if (dataSet === 'items_info' || dataSet === null) {
       var objResponse = JSON.parse(response);
+      var itemTable = $('#itemtable').DataTable();
+      var deviceTable = $('#devicetable').DataTable();
       var items = objResponse['items'];
       for (var item in items) {
-        shngInsertText(item + '_value', items[item]['value'], 'itemtable', 5);
-        shngInsertText(item + '_last_update', items[item]['last_update'], 'itemtable');
-        shngInsertText(item + '_last_change', items[item]['last_change'], 'itemtable');
+        updateCell(itemTable, item + '_value', items[item]['value'], true);
+        updateCell(itemTable, item + '_last_update', items[item]['last_update'], false);
+        updateCell(itemTable, item + '_last_change', items[item]['last_change'], false);
       }
       for (var cell in objResponse['dids']) {
-        shngInsertText(cell, objResponse['dids'][cell], 'devicetable', 5);
-      }
-      // Nach dem Aktualisieren der Zellen die DataTable einmal neu zeichnen
-      if ($.fn.dataTable.isDataTable('#itemtable')) {
-        $('#itemtable').DataTable().draw(false);
+        updateCell(deviceTable, cell, objResponse['dids'][cell], true);
       }
     }
   }
@@ -298,7 +311,8 @@
                     <td class="py-1">{{ item_id }}</td>
                     <td class="py-1">{{ item.property.type }}</td>
                     <td class="py-1">{{ hex(ecu) if ecu is not none else '-' }}</td>
-                    <td class="py-1">{{ did if did is not none else '-' }}</td>
+                    {% set sub_path = item_config.get('sub_path') %}
+                    <td class="py-1">{{ did if did is not none else '-' }}{% if sub_path is not none %}.{{ sub_path | e }}{% endif %}</td>
                     <td class="py-1 truncate">{{ dpinfo.get('desc') or dpinfo.get('name') or '-' }}</td>
                     <td class="py-1" style="text-align: right">{{ item_config.get('read_cycle') or '-' }}</td>
                     <td class="py-1" style="text-align: center">
