@@ -67,8 +67,8 @@ def _build_definitions() -> dict:
 def apply_custom_dids(o3e) -> int:
     """Injiziert die lokalen Definitionen in eine vorhandene O3Eclass-Instanz.
 
-    Muss nach ``O3Eclass(...)`` und vor dem Aufbau des Name-Caches aufgerufen
-    werden, damit ``lookup_did``/``list_dids`` die neue Definition kennen.
+    Muss direkt nach ``O3Eclass(...)`` aufgerufen werden, damit
+    ``lookup_did``/``list_dids`` die neue Definition kennen.
 
     Args:
         o3e: ``open3e.Open3Eclass.O3Eclass``-Instanz oder None.

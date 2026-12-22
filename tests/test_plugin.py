@@ -82,6 +82,33 @@ class TestViessmann3E(BasePluginContractTest, YamlPluginContractTest):
         self.assertEqual(json.loads(webif.install_open3e()), {'success': True, 'message': 'gestartet'})
 
 
+class TestNameAccess(unittest.TestCase):
+    """Zugriff auf Datenpunkte ueber den Klartextnamen."""
+
+    def setUp(self):
+        def get_did_as_int(name):
+            if name == 'OutsideTemperatureSensor':
+                return 274
+            raise ValueError(name)
+
+        self.client = client.Open3EClient()
+        self.client.o3e = mock.Mock(get_did_as_int=get_did_as_int)
+
+    def test_lookup_did(self):
+        self.assertEqual(self.client.lookup_did('OutsideTemperatureSensor'), 274)
+        self.assertIsNone(self.client.lookup_did('Unknown'))
+
+    def test_read_dids_by_name_returns_none_for_unknown_names(self):
+        with mock.patch.object(self.client, 'read_did', return_value=4.5) as read_did:
+            result = self.client.read_dids_by_name(['OutsideTemperatureSensor', 'Unknown'])
+        self.assertEqual(result, {'OutsideTemperatureSensor': 4.5, 'Unknown': None})
+        read_did.assert_called_once_with(274)
+
+    def test_lookup_did_without_connection(self):
+        self.client.o3e = None
+        self.assertIsNone(self.client.lookup_did('OutsideTemperatureSensor'))
+
+
 def _fake_modules() -> dict:
     """Stellvertreter fuer die erst nachtraeglich installierten Pakete."""
     names = (

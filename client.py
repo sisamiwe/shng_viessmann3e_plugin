@@ -349,11 +349,7 @@ class Open3EClient:
         self.data_callbacks: List[CallbackType] = []
         self._cb_lock: threading.Lock = threading.Lock()
         self._conn_lock: threading.Lock = threading.Lock()
-        self._cached_data_identifiers: Optional[Dict[int, Any]] = None
         self._cached_list_dids: Optional[Dict[int, Dict[str, Any]]] = None
-
-        # Performance-Cache für name -> did Lookups O(1)
-        self._name_to_did_map: Dict[str, int] = {}
 
         # Lokaler Datenspeicher: did -> {'value': ..., 'idstr': ...}
         self.data: Dict[int, Dict[str, Any]] = {}
@@ -371,7 +367,7 @@ class Open3EClient:
         """Baut die UDS/CAN-Verbindung auf und initialisiert O3Eclass.
 
         Erstellt eine neue O3Eclass-Instanz mit den beim Konstruktor
-        angegebenen Parametern und baut das interne Name-to-DID-Mapping auf.
+        angegebenen Parametern.
 
         Raises:
             RuntimeError: Wenn open3e nicht installiert/ladbar ist.
@@ -391,13 +387,10 @@ class Open3EClient:
             try:
                 self.o3e = O3Eclass(can=self.bus_name, dev=self.devtype, ecutx=self.e3_address)
                 apply_custom_dids(self.o3e)
-                self._cached_data_identifiers = None
                 self._cached_list_dids = None
-                self._build_name_cache()
                 self.logger.info(f"Verbunden mit Bus '{self.bus_name}' ({self.devtype})")
             except Exception:
                 self.o3e = None
-                self._cached_data_identifiers = None
                 self._cached_list_dids = None
                 raise
 
@@ -420,11 +413,7 @@ class Open3EClient:
                 self.logger.warning(f"Fehler beim Schließen der Verbindung: {exc}")
 
             self.o3e = None
-            self._cached_data_identifiers = None
             self._cached_list_dids = None
-
-        with self._cb_lock:
-            self._name_to_did_map.clear()
 
         self.logger.debug("Verbindung getrennt.")
 
@@ -690,18 +679,17 @@ class Open3EClient:
     # =========================================================================
 
     def lookup_did(self, name: str) -> Optional[int]:
-        """Liefert die DID-Nummer zu einem Klartext-Namen in O(1).
+        """Liefert die DID-Nummer zu einem Klartext-Namen oder None.
 
-        Args:
-            name: Klartext-Name der DID.
-
-        Returns:
-            Die DID-Nummer oder None, falls nicht gefunden.
+        open3e wertet die Eingabe mit eval() aus, um Zahlen zu verstehen:
+        hier nie Text von aussen uebergeben.
         """
-        if not isinstance(name, str) or not name:
+        if self.o3e is None:
             return None
-        with self._cb_lock:
-            return self._name_to_did_map.get(name.lower())
+        try:
+            return self.o3e.get_did_as_int(name)
+        except ValueError:
+            return None
 
     def read_by_name(self, name: str) -> Optional[Any]:
         """Liest einen einzelnen Datenpunkt anhand seines Klartext-Namens.
@@ -716,23 +704,8 @@ class Open3EClient:
         return self.read_did(did) if did is not None else None
 
     def read_dids_by_name(self, names: List[str]) -> Dict[str, Any]:
-        """Liest mehrere Datenpunkte anhand ihrer Klartext-Namen.
-
-        Args:
-            names: Liste von Klartext-Namen.
-
-        Returns:
-            Dictionary mit Namen als Schluessel und Werten.
-        """
-        results: Dict[str, Any] = {}
-        for name in names:
-            did = self.lookup_did(name)
-            if did is not None:
-                results[name] = self.read_did(did)
-            else:
-                self.logger.warning(f"Name '{name}' keiner DID zuordenbar.")
-                results[name] = None
-        return results
+        """Liest mehrere Datenpunkte, unbekannte Namen ergeben None."""
+        return {name: self.read_by_name(name) for name in names}
 
     # =========================================================================
     # METADATEN & INSPEKTION (Schema, Codecs & Cache)
@@ -795,39 +768,5 @@ class Open3EClient:
             return dict(result)
 
     def _get_data_identifiers(self) -> Optional[Dict[int, Any]]:
-        """Gibt das dataIdentifiers-Dict der O3Eclass-Instanz zurück.
-
-        Nutzt einen Cache, um wiederholte Attribut-Zugriffe zu vermeiden.
-        Das Dictionary wird beim erstmaligen Zugriff gecacht und bis zum
-        nächsten disconnect() wiederverwendet.
-
-        Returns:
-            Optional[Dict[int, Any]]: Dictionary mit DID-Nummern als Keys
-            und Codec-Objekten als Values, oder None falls nicht verbunden.
-        """
-        if self.o3e:
-            if self._cached_data_identifiers is None:
-                self._cached_data_identifiers = getattr(self.o3e, "dataIdentifiers", None)
-            return self._cached_data_identifiers
-        return None
-
-    def _build_name_cache(self) -> None:
-        """Baut das Name-to-DID Mapping für schnellen O(1) Zugriff auf.
-
-        Erstellt ein Dictionary, das Klartext-DID-Namen auf ihre numerischen
-        IDs abbildet. Thread-sicher durch internen Lock geschützt.
-
-        Returns:
-            None
-        """
-        dids = self._get_data_identifiers()
-        with self._cb_lock:
-            if not dids:
-                self._name_to_did_map.clear()
-                return
-
-            self._name_to_did_map = {
-                str(getattr(codec, "id", None)).lower(): did
-                for did, codec in dids.items()
-                if getattr(codec, "id", None)
-            }
+        """Datenpunktliste der verbundenen ECU oder None."""
+        return getattr(self.o3e, 'dataIdentifiers', None)
