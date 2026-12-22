@@ -61,8 +61,19 @@ class TestDidLog(unittest.TestCase):
         old = json.dumps({'Count': 1, 'ListEntries': [_entry()]}, indent=2)
         self.path.write_text(old, encoding='utf-8')
         self.writer.handle_did_update(STATUS_DID, _value(7), ecu=1664)
+        self.writer.flush()
         self.assertEqual([e['ID'] for e in self._read()], [125, 7])
         self.assertEqual(self.path.with_name('log_dids.v1.json').read_text(encoding='utf-8'), old)
+
+    def test_log_is_written_once_per_flush(self):
+        with mock.patch.object(self.writer, '_write_log', wraps=self.writer._write_log) as write_log:
+            self.writer.handle_did_update(STATUS_DID, _value(7), ecu=1664)
+            self.writer.handle_did_update(STATUS_DID, _value(8), ecu=1664)
+            self.assertFalse(self.path.exists())
+            self.writer.flush()
+            self.writer.flush()
+        self.assertEqual([call.args[0] for call in write_log.call_args_list].count(self.path), 1)
+        self.assertEqual([(e['ID'], e['Active']) for e in self._read()], [(7, True), (8, True), (7, False)])
 
     def test_unreadable_log_is_not_overwritten(self):
         self.path.write_text('{"ListEntries": [', encoding='utf-8')
@@ -96,4 +107,5 @@ class TestDidLog(unittest.TestCase):
         self.writer.flush()
         restarted = DidLogWriter(self.path.parent, logging.getLogger('test'))
         restarted.handle_did_update(STATUS_DID, {'ListEntries': []}, ecu=1664)
+        restarted.flush()
         self.assertEqual([(e['ID'], e['Active']) for e in self._read()], [(7, True), (7, False)])

@@ -57,6 +57,10 @@ class DidLogWriter:
         self._active_seen: set = set()
         self._snapshot_dirty: bool = False
         self._last_snapshot_save: float = 0.0
+        # Ereignislog im Speicher; flush() schreibt es gesammelt
+        self._log_entries: Optional[List[Dict[str, Any]]] = None
+        self._log_seen: set = set()
+        self._log_dirty: bool = False
         # Poll, Nachlesen und Webinterface liefern aus verschiedenen Threads
         self._log_lock = threading.Lock()
 
@@ -126,6 +130,9 @@ class DidLogWriter:
             bool(item.get('Active')),
         )
 
+    def _log_path(self) -> Path:
+        return self.config_data_path / 'log_dids.json'
+
     def _snapshot_path(self) -> Path:
         return self.config_data_path / 'log_dids_active_snapshot.json'
 
@@ -180,9 +187,12 @@ class DidLogWriter:
             self._save_snapshot()
 
     def flush(self) -> None:
-        """Erzwingt das Schreiben eines ausstehenden Snapshots (z. B. beim Stop)."""
-        if self._snapshot_dirty:
-            self._save_snapshot()
+        """Schreibt ausstehende Änderungen an Log und Snapshot (Ende eines Poll-Laufs, Stop)."""
+        with self._log_lock:
+            if self._log_dirty and self._write_log(self._log_path(), self._log_entries):
+                self._log_dirty = False
+            if self._snapshot_dirty:
+                self._save_snapshot()
 
     def _save_snapshot(self) -> None:
         entries = [
@@ -484,28 +494,27 @@ class DidLogWriter:
         if not to_add:
             return
 
-        path = self.config_data_path / 'log_dids.json'
-        existing = self._load_existing_entries(path)
-        if existing is None:
-            return
-        seen = {self._dedup_key(e) for e in existing}
+        if self._log_entries is None:
+            self._log_entries = self._load_existing_entries(self._log_path())
+            if self._log_entries is None:
+                return
+            self._log_seen = {self._dedup_key(e) for e in self._log_entries}
 
         added_any = False
         for item in to_add:
             key = self._dedup_key(item)
-            if key not in seen:
-                existing.append(item)
-                seen.add(key)
+            if key not in self._log_seen:
+                self._log_entries.append(item)
+                self._log_seen.add(key)
                 added_any = True
 
-        if not added_any and path.exists():
+        if not added_any and self._log_path().exists():
             return
 
-        existing.sort(
+        self._log_entries.sort(
             key=lambda e: (
                 e.get('Timestamp') if isinstance(e.get('Timestamp'), (int, float)) else 0,
                 e.get('DateTime') if isinstance(e.get('DateTime'), str) else '',
             )
         )
-
-        self._write_log(path, existing)
+        self._log_dirty = True

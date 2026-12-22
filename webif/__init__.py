@@ -178,10 +178,9 @@ class WebInterface(SmartPluginWebIf):
         return json.dumps({'success': True, 'message': message})
 
     def _trigger_scan(self):
-        """Trigger the depict_system scan in the plugin."""
+        """Startet den Gerätescan im Hintergrund."""
         try:
-            self.logger.info('WebIF: Starting device scan via depict_system')
-            self.plugin.depict_system()
+            self.logger.info(f'WebIF: {self.plugin.start_scan()}')
         except Exception as e:
             self.logger.error(f'WebIF: Error during device scan: {e}')
 

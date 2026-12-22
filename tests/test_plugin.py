@@ -178,6 +178,115 @@ class TestBusGuard(unittest.TestCase):
         self.client.logger.error.assert_not_called()
 
 
+class TestStopWhileReading(unittest.TestCase):
+    """Stoppen waehrend eines Lesezugriffs."""
+
+    def test_reading_ends_and_remaining_dids_are_kept(self):
+        reader = client.Open3EClient()
+        reader.o3e = mock.Mock(guard=None)
+        running = [True]
+        with mock.patch.object(reader, 'read_did', side_effect=lambda did: running.clear()) as read_did:
+            self.assertFalse(reader.read_dids([1, 2, 3], lambda: bool(running)))
+        read_did.assert_called_once_with(1)
+
+    def test_connections_are_closed_only_after_the_running_read(self):
+        plugin = Viessmann3E.__new__(Viessmann3E)
+        plugin.logger = mock.Mock()
+        plugin.translate = mock.Mock()
+        plugin._lifecycle_lock = threading.Lock()
+        plugin._poll_lock = threading.Lock()
+        plugin._stop_count = 0
+        plugin._pause_item = None
+        plugin.canport = 'can0'
+        plugin.did_log_writer = mock.Mock()
+        plugin.energy_totalizer = None
+        plugin.scheduler_remove_all = mock.Mock()
+        order = []
+        plugin.disconnect_from_devices = lambda: order.append('disconnect')
+
+        plugin._poll_lock.acquire()
+
+        def finish_read():
+            order.append('read done')
+            plugin._poll_lock.release()
+
+        timer = threading.Timer(0.2, finish_read)
+        timer.start()
+        plugin.stop()
+        timer.join()
+        self.assertEqual(order, ['read done', 'disconnect'])
+        self.assertFalse(plugin._poll_lock.locked())
+
+
+class TestBackgroundScan(unittest.TestCase):
+    """Geraetescan ohne den Aufrufer zu blockieren."""
+
+    def setUp(self):
+        self.plugin = Viessmann3E.__new__(Viessmann3E)
+        self.plugin.logger = mock.Mock()
+        self.plugin._scan_lock = threading.Lock()
+        self.plugin._scan_attempts = 0
+        self.plugin._stop_count = 0
+        self.plugin.get_fullname = lambda: 'viessmann'
+        self.plugin.load_config = mock.Mock(return_value={})
+        self.plugin.check_non_active_items = mock.Mock()
+        self.plugin.run = mock.Mock()
+        self.plugin.stop = mock.Mock(side_effect=self._count_stop)
+        self.scanner = mock.Mock()
+        self.plugin._get_scanner = mock.Mock(return_value=self.scanner)
+
+    def _count_stop(self):
+        self.plugin._stop_count += 1
+
+    def test_start_scan_returns_while_the_scan_is_running(self):
+        release = threading.Event()
+        self.scanner.depict_system.side_effect = lambda _: release.wait(5)
+        self.plugin.config_data_path = 'dir'
+        self.assertIn('gestartet', self.plugin.start_scan())
+        self.assertIn('bereits', self.plugin.start_scan())
+        release.set()
+        for thread in threading.enumerate():
+            if thread.name == 'viessmann-scan':
+                thread.join(5)
+        self.scanner.depict_system.assert_called_once()
+        self.plugin.run.assert_called_once_with()
+
+    def test_plugin_is_not_restarted_if_stopped_during_the_scan(self):
+        self.scanner.depict_system.side_effect = lambda _: self.plugin.stop()
+        self.plugin.depict_system('dir')
+        self.plugin.run.assert_not_called()
+
+    def test_held_bus_aborts_the_scan_without_an_error(self):
+        self.scanner.depict_system.side_effect = client.BusGuardBlocked({'state': 'hold'})
+        self.plugin.depict_system('dir')
+        self.plugin.logger.error.assert_not_called()
+        self.plugin.load_config.assert_not_called()
+        self.plugin.run.assert_called_once_with()
+
+
+class TestScannerBusGuard(unittest.TestCase):
+    """Die Sperre darf nicht als fehlende DID im Scan verschwinden."""
+
+    def test_guard_error_leaves_the_did_scan(self):
+        udsoncan = types.ModuleType('udsoncan')
+        udsoncan.Request = mock.Mock()
+        udsoncan.exceptions = types.SimpleNamespace(
+            NegativeResponseException=type('Negative', (Exception,), {}),
+            TimeoutException=type('Timeout', (Exception,), {}),
+        )
+        uds_client = mock.MagicMock()
+        uds_client.return_value.__enter__.return_value.send_request.side_effect = client.BusGuardBlocked({})
+        probe = scanner.Open3EScanner(logger=mock.Mock())
+        probe._connection = mock.Mock()
+        names = {'udsoncan': udsoncan, 'UdsClient': uds_client, 'ReadDataByIdentifier': None}
+        with (
+            mock.patch.dict(vars(scanner), names),
+            mock.patch.object(scanner, 'make_client_config'),
+            self.assertRaises(client.BusGuardBlocked),
+        ):
+            probe.run_did_scans([scanner.EcuInfo(tx=ECU, devprop='x')], None, 256, 260, workers=1)
+
+
 class TestStopBusGuard(unittest.TestCase):
     """Beim Stoppen bleibt kein Thread des Bus-Waechters zurueck."""
 

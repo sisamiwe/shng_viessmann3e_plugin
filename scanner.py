@@ -12,6 +12,8 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Dict, List, Optional, Tuple
 
+from . import client as client_module
+
 # CAN/UDS-Stack. Fehlt eine Komponente, soll nicht der Import des ganzen
 # Plugins scheitern, sondern nur der Scan mit einer klaren Meldung.
 HAS_CAN_STACK = False
@@ -393,6 +395,19 @@ class Open3EScanner:
 
     # ~~~~~~~~~~~~~~~~~~~~~~ scan workers ~~~~~~~~~~~~~~~~~~~~~~
 
+    def _connection(self, shared: SharedCanContext, tx: int, rx: int):
+        """UDS-Verbindung zu einer ECU, ab open3e 0.8.0 mit dessen Bus-Wächter.
+
+        Der Wächter wirft ``BusGuardBlocked``, solange ein anderes Gerät programmiert;
+        der Scan bricht dann ab, ohne die Konfiguration zu ändern.
+        """
+        stack = shared.open_stack(tx, rx)
+        try:
+            from open3e.Open3EbusGuard import GuardedIsoTpConnection, get_guard
+        except ImportError:
+            return PythonIsoTpConnection(stack)
+        return GuardedIsoTpConnection(stack, get_guard(self.bus_name), rx, txid=tx)
+
     def probe_ecu(self, shared: SharedCanContext, tx: int, e3_devices: dict) -> Optional[EcuInfo]:
         """Probe one ECU address for DID 256 (BusIdentification) via SocketCAN.
 
@@ -407,7 +422,7 @@ class Open3EScanner:
         """
         rx, t0 = tx + 0x10, time.monotonic()
         try:
-            conn = PythonIsoTpConnection(shared.open_stack(tx, rx))
+            conn = self._connection(shared, tx, rx)
             with UdsClient(conn, config=make_client_config(PROBE_P2_TIMEOUT)) as client:
                 try:
                     response = client.send_request(udsoncan.Request(service=ReadDataByIdentifier, data=b'\x01\x00'))
@@ -438,6 +453,8 @@ class Open3EScanner:
             devprop = self.prop_str(iprop, e3_devices)
             self.logger.info('[SCANNER] ECU found: %s : %s (%.3fs)', hex(tx), devprop, time.monotonic() - t0)
             return EcuInfo(tx=tx, devprop=devprop)
+        except client_module.BusGuardBlocked:
+            raise
         except Exception as e:
             self.logger.warning('[SCANNER] probe %s failed: %s', hex(tx), e)
             return None
@@ -472,7 +489,7 @@ class Open3EScanner:
         total = lastdid - startdid + 1
         consecutive_timeouts = 0
         try:
-            conn = PythonIsoTpConnection(shared.open_stack(tx, rx))
+            conn = self._connection(shared, tx, rx)
             with UdsClient(conn, config=make_client_config(p2_timeout=SCAN_P2_TIMEOUT)) as client:
                 for did in range(startdid, lastdid + 1):
                     t0 = time.monotonic()
@@ -519,6 +536,8 @@ class Open3EScanner:
                                 len(lstfounds),
                             )
                             break
+                    except client_module.BusGuardBlocked:
+                        raise
                     except Exception as e:
                         self.logger.warning('[SCANNER] DID %s/%d: error %s', hex(tx), did, e)
 
@@ -530,6 +549,8 @@ class Open3EScanner:
 
                     if delay_ms > 0:
                         time.sleep(delay_ms / 1000.0)
+        except client_module.BusGuardBlocked:
+            raise
         except Exception as e:
             self.logger.error('[SCANNER] ECU %s: scan setup failed: %s', hex(tx), e)
             return []
@@ -599,6 +620,8 @@ class Open3EScanner:
                 e = futures[fut]
                 try:
                     results[e.tx] = fut.result()
+                except client_module.BusGuardBlocked:
+                    raise
                 except Exception as e_inner:
                     self.logger.error('ECU %s: DID scan failed: %s', hex(e.tx), e_inner)
         return results

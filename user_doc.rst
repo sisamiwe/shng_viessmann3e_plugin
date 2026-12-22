@@ -284,8 +284,8 @@ zu 10 Minuten danach. Das Plugin pausiert dann die Abfrage, meldet dies einmal
 als Warnung und holt die unterbrochenen Lesezugriffe anschließend nach.
 Schreibzugriffe während der Sperre werden verworfen und protokolliert.
 
-Der Gerätescan des Plugins nutzt den Wächter nicht. Während einer Inbetriebnahme
-oder eines Firmware-Updates sollte kein Scan gestartet werden.
+Auch der Gerätescan beachtet den Wächter: Er bricht ab und lässt die bestehende
+Konfiguration unverändert.
 
 Plugin-Funktionen
 -----------------

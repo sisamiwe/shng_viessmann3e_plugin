@@ -40,6 +40,7 @@ from typing import Any, Dict, List, Tuple, Callable, Optional, Union
 from pathlib import Path
 from collections import defaultdict
 
+from . import client as client_module
 from .client import (
     Open3EClient,
     open3e_available,
@@ -82,6 +83,7 @@ class Viessmann3E(SmartPlugin):
     DEFAULT_COB: int = 0x680
     BUS_IDENTIFICATION_DID: int = 256
     SCAN_SCHEDULER_DELAY: int = 20
+    STOP_WAIT_FOR_READ: float = 30.0  # so lange wartet stop() auf den laufenden Lesezugriff
     SCAN_MAX_ATTEMPTS: int = 3  # automatische Scans, wenn keine Geräte gefunden werden
     OPEN3E_UPDATE_CHECK_INTERVAL: int = 24 * 3600  # 1x täglich auf neue open3e-Version prüfen
 
@@ -116,6 +118,8 @@ class Viessmann3E(SmartPlugin):
         self._scan_attempts: int = 0
         self._initial_item_read_done: bool = False
         self._poll_lock = threading.Lock()
+        self._scan_lock = threading.Lock()
+        self._stop_count: int = 0
         # Bus-Wächter: Sperre nur einmal melden; unterbrochene Leseaufträge nachholen
         self._bus_hold_logged: bool = False
         self._deferred_reads: Dict[int, set] = {}
@@ -231,11 +235,18 @@ class Viessmann3E(SmartPlugin):
         # Serialisiert run()/stop() gegeneinander; siehe run().
         with self._lifecycle_lock:
             self.alive = False
+            self._stop_count += 1
 
             if self._pause_item:
                 self._pause_item(True, self.get_fullname())
 
-            self.disconnect_from_devices()
+            # laufenden Lesezugriff abwarten, sonst wird ihm die Verbindung entzogen
+            idle = self._poll_lock.acquire(timeout=self.STOP_WAIT_FOR_READ)
+            try:
+                self.disconnect_from_devices()
+            finally:
+                if idle:
+                    self._poll_lock.release()
             stop_bus_guard(self.canport)
             self.did_log_writer.flush()
             if self.energy_totalizer is not None:
@@ -672,10 +683,12 @@ class Viessmann3E(SmartPlugin):
 
                 self.logger.debug(f'Lese fuer {client_entry["name"]} ({len(dids)} DIDs)...')
                 try:
-                    if not client_entry['client'].read_dids(dids):
-                        # alle Geräte hängen am selben Bus: Rest nach der Sperre nachholen
+                    if not client_entry['client'].read_dids(dids, lambda: self.alive):
+                        # Sperre (alle Geräte hängen am selben Bus) oder Stopp: Rest nachholen
                         self._deferred_reads = {addr: set(rest) for addr, rest in pending[index:]}
-                        self._log_bus_hold(client_entry['client'].bus_hold())
+                        hold = client_entry['client'].bus_hold()
+                        if hold:
+                            self._log_bus_hold(hold)
                         break
                 except Exception as exc:
                     # ein defektes Gerät darf die übrigen nicht blockieren
@@ -1171,6 +1184,13 @@ class Viessmann3E(SmartPlugin):
                 return None
         return self.scanner
 
+    def start_scan(self) -> str:
+        """Startet den Gerätescan im Hintergrund, z. B. aus dem Webinterface."""
+        if self._scan_lock.locked():
+            return 'Es läuft bereits ein Gerätescan.'
+        threading.Thread(target=self.depict_system, name=f'{self.get_fullname()}-scan', daemon=True).start()
+        return 'Gerätescan im Hintergrund gestartet.'
+
     def depict_system(self, config_dir: Path | None = None) -> None:
         """Scannt den CAN-Bus nach ECUs und DIDs und lädt danach die Konfiguration neu.
 
@@ -1183,6 +1203,15 @@ class Viessmann3E(SmartPlugin):
         if not config_dir:
             config_dir = self.config_data_path
 
+        if not self._scan_lock.acquire(blocking=False):
+            self.logger.info('Es läuft bereits ein Gerätescan.')
+            return
+        try:
+            self._depict_system(config_dir)
+        finally:
+            self._scan_lock.release()
+
+    def _depict_system(self, config_dir: Path) -> None:
         scanner = self._get_scanner()
         if not scanner:
             return
@@ -1191,9 +1220,12 @@ class Viessmann3E(SmartPlugin):
         self.logger.info('Scan von angeschlossenen ECUs und deren DIDs gestartet.')
         self.logger.warning(f'Plugin {self.get_fullname()} will be stopped for Scan and resumed afterwards.')
         self.stop()
+        own_stop = self._stop_count
 
         try:
             scanner.depict_system(config_dir)
+        except client_module.BusGuardBlocked as ex:
+            self.logger.warning(f'Scan abgebrochen, ein anderes Gerät programmiert am CAN-Bus: {ex}')
         except Exception as ex:
             self.logger.error(f'Fehler beim Scan: {ex}', exc_info=True)
         else:
@@ -1206,9 +1238,11 @@ class Viessmann3E(SmartPlugin):
             self.check_non_active_items()
 
         finally:
-            self.logger.warning(f'Plugin {self.get_fullname()} will be resumed.')
             self.logger.info('Scan abgeschlossen.')
-            self.run()
+            # ein Stopp von außen während des Scans (z. B. Beenden von shNG) hat Vorrang
+            if self._stop_count == own_stop:
+                self.logger.warning(f'Plugin {self.get_fullname()} will be resumed.')
+                self.run()
 
     # =========================================================================
     # ÖFFENTLICHE FUNKTIONEN

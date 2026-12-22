@@ -571,16 +571,18 @@ class Open3EClient:
         self.logger.debug(f'Lese DID {did}: Ergebnis = {result}')
         return self._process_read_result(result)
 
-    def read_dids(self, dids: List[int]) -> bool:
+    def read_dids(self, dids: List[int], keep_running: Callable[[], bool] = lambda: True) -> bool:
         """Liest eine Liste von DIDs per UDS und emittiert deren Werte.
 
         Args:
             dids: Liste von DID-Nummern.
 
         Returns:
-            False, wenn der Bus-Wächter das Lesen unterbrochen hat, sonst True.
+            False, wenn das Lesen vorzeitig endete (Bus-Wächter oder ``keep_running``), sonst True.
         """
         for did in dids:
+            if not keep_running():
+                return False
             self.read_did(did)
             if self.bus_hold():
                 return False
