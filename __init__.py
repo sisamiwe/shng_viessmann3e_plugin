@@ -709,7 +709,7 @@ class Viessmann3E(SmartPlugin):
         if is_init:
             self._initial_item_read_done = True
 
-        # Energie-Gesamtzaehler: Quell-DIDs (548/565/566 + 923) nachziehen, auch
+        # Energie-Gesamtzaehler: Quell-DIDs nachziehen, auch
         # wenn kein Item sie direkt mappt, damit die abgeleiteten Werte versorgt werden.
         if self.energy_totalizer is not None and self._total_source_ecus:
             self._extend_plan_with_totals(to_reads, currenttime, is_init)
@@ -723,7 +723,7 @@ class Viessmann3E(SmartPlugin):
         """Ergaenszt den Leseplan um die Quell-DIDs der Energie-Gesamtzaehler.
 
         Fuer jede ECU, fuer die ein Gesamtzaehler-Item existiert, werden die
-        von ihr unterstuetzten Quell-DIDs (Aggregat- und Uhr-DIDs) bei Faelligkeit
+        von ihr unterstuetzten Quell-DIDs (Aggregate und ggf. Jahresmatrizen) bei Faelligkeit
         ergaenzt. Der Zyklus ist ueber 'energy_total_read_cycle' konfigurierbar.
 
         Args:

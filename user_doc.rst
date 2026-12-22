@@ -85,21 +85,26 @@ jeweils das Aggregat-DID, danach die Jahresmatrix (Monatsmatrix in Klammern):
      Kühlen      DID 2529 / 2528 / 2527
 
 Das Plugin leitet daraus auf Wunsch **monotone Gesamtzähler** ab. Dazu liest es
-regelmäßig die Aggregat-DIDs und die Geräteuhr (DID 923) und berechnet je
-Energieart:
+regelmäßig die Aggregat-DIDs und berechnet je Energieart:
 
 .. code-block:: text
 
    gesamt = basis + CurrentYear
 
-* ``basis`` ist die Summe aller bereits abgeschlossenen Jahre und wird in
-  ``var/plugin_data/<plugin>/energy_totals.json`` persistiert.
-* Beim Jahreswechsel (Kalenderjahr aus Geräteuhr, sonst Rechner) wird das von
-  der Heizung gelieferte, abgeschlossene Vorjahr (``PastYear``) **genau einmal**
-  in ``basis`` übernommen. Da die Heizung das Vorjahr selbst speichert, geht
-  auch ein über Silvester verpasster Peak nicht verloren.
-* Ein Monotonie-Guard (``max``) verhindert Rückläufe, z. B. nach einem Statistik-
-  Reset an der Heizung.
+``basis`` ist die Summe aller bereits abgeschlossenen Zeiträume und wird in
+``var/plugin_data/<plugin>/energy_totals.json`` gespeichert. ``CurrentYear`` und
+``PastYear`` kommen in derselben Antwort der Heizung, eine Uhr ist deshalb nicht
+nötig:
+
+* **Jahreswechsel:** ``PastYear`` hat sich geändert, ``CurrentYear`` ist
+  gesunken und ``PastYear`` enthält mindestens den zuletzt gesehenen Stand.
+  ``PastYear`` wird in ``basis`` übernommen.
+* **Zurückgesetzte Statistik:** ``CurrentYear`` ist ohne Jahreswechsel gesunken.
+  Der zuletzt gesehene Stand wird in ``basis`` übernommen, sobald ein zweites
+  Lesen den niedrigeren Wert bestätigt.
+* Der Gesamtzähler sinkt nie.
+* Ist ``energy_totals.json`` nicht lesbar, wird die Datei nicht überschrieben
+  und die Gesamtzähler bleiben bis zur Korrektur stehen.
 
 Verbrauch und Erzeugung laufen getrennt: eigene Zähler, eigene Baselines, eigene
 Summen. ``total_in`` summiert ausschließlich den Verbrauch, ``total_out``
@@ -176,7 +181,7 @@ Aktuell überlagerte DIDs:
 
 .. code-block:: text
 
-   923      RealTimeClockStatus        (8 Byte VM-Datum/Zeit, u. a. fuer Jahr des Gesamtzaehlers)
+   923      RealTimeClockStatus        (8 Byte VM-Datum/Zeit)
    2409-2412 Minimum/Maximum Flow Set Temperature Cooling (6 x Int16, °C)
    2417-2420 Target Value Relative Humidity Cooling       (3 x Int16, %)
 

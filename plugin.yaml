@@ -69,8 +69,8 @@ parameters:
         type: int
         default: 3600
         description:
-            de: 'Leseintervall (s) fuer die Quell-DIDs der Gesamtzaehler (548/565/566 und Uhr 923)'
-            en: 'Read interval (s) for the total-counter source DIDs (548/565/566 and clock 923)'
+            de: 'Leseintervall (s) fuer die Quell-DIDs der Gesamtzaehler (Verbrauch 548/565/566, Erzeugung 1211/1391/2529)'
+            en: 'Read interval (s) for the total-counter source DIDs (consumption 548/565/566, generation 1211/1391/2529)'
 
     energy_total_crosscheck:
         type: bool

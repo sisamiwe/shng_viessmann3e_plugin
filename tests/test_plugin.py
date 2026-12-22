@@ -45,7 +45,7 @@ class TestViessmann3E(BasePluginContractTest, YamlPluginContractTest):
             plan = {}
             self.plugin._extend_plan_with_totals(plan, float(now), now == 0)
             if plan:
-                self.assertEqual(plan, {ECU: {548, 923}})
+                self.assertEqual(plan, {ECU: {548}})
                 reads.append(now)
         self.assertEqual(reads, [0, 60, 120])
 
