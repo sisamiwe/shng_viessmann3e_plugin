@@ -44,7 +44,6 @@ class DidLogWriter:
 
     # Kompaktes Log-Format: eine Zeile je Ereignis, die ID einmal je Text.
     LOG_VERSION: int = 3
-    ROW_VERSIONS: Tuple[int, ...] = (2, 3)  # zeilenweise Formate, die gelesen werden
     LOG_FIELDS: Tuple[str, ...] = ("DateTime", "Category", "Text", "Active", "Unknown", "ECU")
 
     def __init__(self, config_data_path: Path, logger: Any) -> None:
@@ -74,13 +73,12 @@ class DidLogWriter:
         did_id: int,
         value: Any,
         ecu: Optional[int] = None,
-        log_file: Optional[str] = None,
     ) -> bool:
         """Prüft, ob die DID für das DID-Log relevant ist, und schreibt sie ggf. fort."""
         if value is None or not self.supports_did(did_id):
             return False
         with self._log_lock:
-            self.write_log_did_entries(value, log_file=log_file, did_id=did_id, ecu=ecu)
+            self.write_log_did_entries(value, did_id=did_id, ecu=ecu)
         return True
 
     @classmethod
@@ -150,7 +148,7 @@ class DidLogWriter:
         Raises:
             ValueError, KeyError, TypeError, AttributeError: Wenn der Inhalt nicht lesbar ist.
         """
-        if data.get("Version") in cls.ROW_VERSIONS:
+        if data.get("Version") == cls.LOG_VERSION:
             return cls.decode_log(data)
 
         entries = []
@@ -288,7 +286,7 @@ class DidLogWriter:
         Raises:
             ValueError, KeyError, TypeError: Wenn der Inhalt nicht lesbar ist.
         """
-        if data.get("Version") not in cls.ROW_VERSIONS:
+        if data.get("Version") != cls.LOG_VERSION:
             entries = [cls._normalize_entry(raw) for raw in data["ListEntries"]]
             if not all(entries):
                 raise ValueError("unbekannter Eintrag im Log")
@@ -298,17 +296,11 @@ class DidLogWriter:
         entries = []
         for row in data["ListEntries"]:
             entry = dict(zip(fields, row))
-            entry["Active"] = entry["Active"] in (1, "an")
-            if "ID" in fields:
-                entry["Text"] = data["Texts"].get(str(entry["ID"]))
-            else:
-                entry["ID"] = data["IDs"].get(entry["Text"])
-            if "Timestamp" in fields:
-                entry["DateTime"] = cls._local_datetime(entry["Timestamp"])
-            else:
-                when = entry["DateTime"]
-                entry["Timestamp"] = cls._parse_timestamp(when)
-                entry["DateTime"] = when.partition(".")[0] if when else None
+            when = entry["DateTime"]
+            entry["Active"] = entry["Active"] == "an"
+            entry["ID"] = data["IDs"].get(entry["Text"])
+            entry["Timestamp"] = cls._parse_timestamp(when)
+            entry["DateTime"] = when.partition(".")[0] if when else None
             entry["Level"] = cls._default_level(entry["Category"])
             if len(row) > len(fields):
                 entry.update(row[len(fields)])
@@ -322,7 +314,7 @@ class DidLogWriter:
         try:
             data = json.loads(path.read_text(encoding="utf-8"))
             entries = self.decode_log(data)
-            if data.get("Version") not in self.ROW_VERSIONS:
+            if data.get("Version") != self.LOG_VERSION:
                 # Original einmalig behalten, bevor es im neuen Format ueberschrieben wird
                 backup = path.with_name(f"{path.stem}.v1{path.suffix}")
                 if not backup.exists():
@@ -493,7 +485,6 @@ class DidLogWriter:
     def write_log_did_entries(
         self,
         value: Any,
-        log_file: Optional[str] = None,
         did_id: Optional[int] = None,
         ecu: Optional[int] = None,
     ) -> None:
@@ -530,7 +521,7 @@ class DidLogWriter:
         if not to_add:
             return
 
-        path = Path(log_file) if log_file else self.config_data_path / "log_dids.json"
+        path = self.config_data_path / "log_dids.json"
         existing = self._load_existing_entries(path)
         if existing is None:
             return

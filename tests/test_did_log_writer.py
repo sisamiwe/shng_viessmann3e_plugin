@@ -81,18 +81,6 @@ class TestDidLog(unittest.TestCase):
             self.writer.convert_log()
         write_log.assert_not_called()
 
-    def test_log_in_row_version_2_is_converted(self):
-        old = {
-            'Version': 2,
-            'Fields': ['Timestamp', 'ID', 'Unknown', 'Active', 'Category', 'ECU'],
-            'Texts': {'125': 'HeatPumpHeatingActive'},
-            'ListEntries': [[TIMESTAMP, 125, '0100', 1, 'Status', 1664]],
-        }
-        self.path.write_text(json.dumps(old, separators=(',', ':')), encoding='utf-8')
-        self.writer.convert_log()
-        self.assertEqual(json.loads(self.path.read_text(encoding='utf-8'))['Version'], DidLogWriter.LOG_VERSION)
-        self.assertEqual(self._read(), [_entry()])
-
     def test_old_snapshot_is_converted(self):
         old = self.path.with_name('did_active_snapshot.json')
         snapshot = self.path.with_name('log_dids_active_snapshot.json')
