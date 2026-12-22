@@ -44,13 +44,6 @@ parameters:
             de: 'Sollen alle Werte bei Start gelesen werden'
             en: 'Should all value be read at init'
 
-    webif_pagelength:
-        type: int
-        default: 100
-        description:
-            de: 'Anzahl der Eintraege pro Seite im Webinterface'
-            en: 'Number of entries per page in web interface'
-
     open3e_update_check:
         type: bool
         default: true
@@ -848,14 +841,14 @@ plugin_functions:
                 type: int
                 default: 0x680
                 description:
-                    de: ''
-                    en: ''
+                    de: 'Erste zu prüfende CAN-Transmitadresse'
+                    en: 'First CAN transmit address to probe'
             last_cob: 
                 type: int
                 default: 0x6EF
                 description:
-                    de: ''
-                    en: ''
+                    de: 'Letzte zu prüfende CAN-Transmitadresse'
+                    en: 'Last CAN transmit address to probe'
 
     scan_did_on_ecu:
         type: dict
@@ -868,19 +861,19 @@ plugin_functions:
                 default: 0x680
                 description:
                     de: 'ECU Adresse, die nach DIDs gescannt werden soll'
-                    en: ''
+                    en: 'Address of the ECU to scan for DIDs'
             start_did:
                 type: int
                 default: 256
                 description:
-                    de: ''
-                    en: ''
+                    de: 'Erste zu prüfende DID'
+                    en: 'First DID to probe'
             last_did: 
                 type: int
                 default: 4000
                 description:
-                    de: ''
-                    en: ''
+                    de: 'Letzte zu prüfende DID'
+                    en: 'Last DID to probe'
 
     read_did_at_ecu:
         type: dict
