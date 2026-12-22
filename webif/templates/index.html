@@ -140,6 +140,7 @@
           val = JSON.stringify(val);
         }
         cell.text(String(val));
+        $('#devicetable').DataTable().cell(cell).invalidate('dom');
         cell.addClass('shng_effect_highlight');
         setTimeout(function () { cell.removeClass('shng_effect_highlight'); }, 5000);
         finish(true);
@@ -190,10 +191,14 @@
   function handleUpdatedData(response, dataSet=null) {
     if (dataSet === 'items_info' || dataSet === null) {
       var objResponse = JSON.parse(response);
-      for (var item in objResponse) {
-        shngInsertText(item + '_value', objResponse[item]['value'], 'itemtable', 5);
-        shngInsertText(item + '_last_update', objResponse[item]['last_update'], 'itemtable');
-        shngInsertText(item + '_last_change', objResponse[item]['last_change'], 'itemtable');
+      var items = objResponse['items'];
+      for (var item in items) {
+        shngInsertText(item + '_value', items[item]['value'], 'itemtable', 5);
+        shngInsertText(item + '_last_update', items[item]['last_update'], 'itemtable');
+        shngInsertText(item + '_last_change', items[item]['last_change'], 'itemtable');
+      }
+      for (var cell in objResponse['dids']) {
+        shngInsertText(cell, objResponse['dids'][cell], 'devicetable', 5);
       }
       // Nach dem Aktualisieren der Zellen die DataTable einmal neu zeichnen
       if ($.fn.dataTable.isDataTable('#itemtable')) {
@@ -342,7 +347,7 @@
                     <td class="py-1">{{ row.did }}</td>
                     <td class="py-1 truncate">{{ row.name or '-' }}</td>
                     <td class="py-1 truncate">{{ row.desc or '-' }}</td>
-                    <td class="py-1 truncate" id="val_{{ row.ecu }}_{{ row.did }}">-</td>
+                    <td class="py-1 truncate" id="val_{{ row.ecu }}_{{ row.did }}">{{ did_values.get('val_%s_%s' % (row.ecu, row.did), '-') | string | e }}</td>
                     <td class="py-1" style="text-align: center">
                         <button type="button" class="btn actionbutton btn-shng btn-sm"
                                 title="{{ _('DID abfragen') }}"

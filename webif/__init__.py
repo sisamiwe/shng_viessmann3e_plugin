@@ -109,6 +109,7 @@ class WebInterface(SmartPluginWebIf):
                            device_count=device_count,
                            dids = dids,
                            did_rows = did_rows,
+                           did_values = self._did_values(),
                            open3e_status = open3e_status,
                            total_dids = total_dids,
                            p=self.plugin,
@@ -204,22 +205,34 @@ class WebInterface(SmartPluginWebIf):
         except (TypeError, ValueError):
             return str(val)
 
+    def _did_values(self) -> dict:
+        """Zuletzt gelesene Werte, Schluessel ist die Zellen-ID der DID-Tabelle."""
+        values = {}
+        for ecu, client_entry in self.plugin.clients.items():
+            # Kopie: der Poll-Thread ergaenzt das Dict waehrenddessen
+            for did, data in list(client_entry['client'].data.items()):
+                value = self._to_web_value(data['value'])
+                if isinstance(value, bool):
+                    value = str(value).lower()
+                values[f'val_{ecu}_{did}'] = '-' if value is None or value == '' else value
+        return values
+
     @cherrypy.expose
     def get_data_html(self, dataSet=None):
-        """Liefert die aktuellen Item-Werte zum Aktualisieren der Seite.
+        """Liefert die aktuellen Item- und DID-Werte zum Aktualisieren der Seite.
 
         :param dataSet: Nur 'items_info' liefert Daten.
-        :return: JSON je Item-Pfad mit Wert, letztem Update und letzter Aenderung.
+        :return: JSON mit 'items' (je Pfad Wert, Update, Aenderung) und 'dids' (je Zelle der Wert).
         """
         if dataSet != 'items_info':
             return json.dumps({})
 
-        data = {}
+        items = {}
         for item in self.plugin.get_active_items():
             prop = item.property
-            data[prop.path] = {
+            items[prop.path] = {
                 'value': self._to_web_value(prop.value),
                 'last_update': prop.last_update.strftime('%d.%m.%Y %H:%M:%S') if prop.last_update else '-',
                 'last_change': prop.last_change.strftime('%d.%m.%Y %H:%M:%S') if prop.last_change else '-',
             }
-        return json.dumps(data)
+        return json.dumps({'items': items, 'dids': self._did_values()})

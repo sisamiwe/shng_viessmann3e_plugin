@@ -249,8 +249,10 @@ Das Webinterface bietet zwei Reiter:
 - **Items**: alle registrierten Items in jeweils einer Zeile (Pfad, Typ, ECU,
   DID, Datenpunkt, Zyklus, R/W, Wert, letztes Update/Änderung). Werte werden
   automatisch aktualisiert.
-- **DIDs**: alle von den verbundenen Geräten gemeldeten DIDs, jeweils mit
-  einem Button zum einmaligen Abfragen (``read_did``).
+- **DIDs**: alle von den verbundenen Geräten gemeldeten DIDs mit dem zuletzt
+  gelesenen Wert, jeweils mit einem Button zum einmaligen Abfragen
+  (``read_did``). Die Werte werden wie bei den Items automatisch aktualisiert,
+  ohne zusätzliche Abfragen auf dem Bus.
 
 Im Kopfbereich werden Item-/Geräte-/DID-Anzahl sowie die Versionen von
 open3e-Client (``client.py``), open3e-Bibliothek und Scanner angezeigt.

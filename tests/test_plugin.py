@@ -109,6 +109,32 @@ class TestNameAccess(unittest.TestCase):
         self.assertIsNone(self.client.lookup_did('OutsideTemperatureSensor'))
 
 
+class TestWebIfData(unittest.TestCase):
+    """Datenabruf der Webseite."""
+
+    def setUp(self):
+        self.webif = WebInterface.__new__(WebInterface)
+        self.webif.plugin = mock.Mock()
+        self.webif.plugin.get_active_items.return_value = []
+        data = {268: {'value': 21.5}, 401: {'value': {'PowerState': 1}}, 2320: {'value': False}, 5: {'value': None}}
+        self.webif.plugin.clients = {ECU: {'client': mock.Mock(data=data)}}
+
+    def test_last_values_of_all_read_dids_are_delivered(self):
+        response = json.loads(self.webif.get_data_html('items_info'))
+        self.assertEqual(
+            response['dids'],
+            {
+                f'val_{ECU}_268': 21.5,
+                f'val_{ECU}_401': '{"PowerState": 1}',
+                f'val_{ECU}_2320': 'false',
+                f'val_{ECU}_5': '-',
+            },
+        )
+
+    def test_unknown_dataset_is_empty(self):
+        self.assertEqual(json.loads(self.webif.get_data_html('log_info')), {})
+
+
 def _fake_modules() -> dict:
     """Stellvertreter fuer die erst nachtraeglich installierten Pakete."""
     names = (
