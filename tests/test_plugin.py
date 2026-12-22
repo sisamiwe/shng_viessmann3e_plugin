@@ -64,6 +64,17 @@ class TestViessmann3E(BasePluginContractTest, YamlPluginContractTest):
         self.plugin.parse_item(MockItem('test.foreign', {'knx_dpt': '1'}))
         self.assertEqual(self.plugin.get_item_list(), [])
 
+    def test_passive_item_is_activated_after_scan(self):
+        item = MockItem('test.passive', {'viess3e_did': '401', 'viess3e_read_cycle': 60})
+        self.plugin.parse_item(item)
+        self.assertEqual(self.plugin.get_non_active_items(), [item])
+        self.assertEqual(self.plugin.get_active_cyclic_items(), [])
+        self.plugin.devices[ECU]['dids'][401] = None
+        self.plugin.check_non_active_items()
+        self.assertEqual(self.plugin.get_non_active_items(), [])
+        self.assertEqual(self.plugin.get_active_cyclic_items(), [item])
+        self.assertEqual(self.plugin.get_active_init_items(), [item])
+
     def test_webif_install_calls_plugin(self):
         webif = WebInterface.__new__(WebInterface)
         webif.plugin = mock.Mock()

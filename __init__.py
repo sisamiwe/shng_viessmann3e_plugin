@@ -34,7 +34,6 @@ from __future__ import annotations
 import datetime
 import json
 import importlib.util
-import operator
 import threading
 from itertools import islice
 from typing import Any, Dict, List, Tuple, Callable, Optional, Union
@@ -63,20 +62,6 @@ from .webif import WebInterface
 """Standarddateiname der Geräte-Konfigurationsdatei."""
 DEFAULT_CONFIG_FILE: str = "devices.json"
 DEFAULT_CONFIG_VAR_SUB_PATH: str = 'plugin_data'
-
-# Vergleichsoperatoren für _filter_items()
-_NUMERIC_OPS: Dict[str, Callable[[Any, Any], bool]] = {
-    '>': operator.gt,
-    '>=': operator.ge,
-    '<': operator.lt,
-    '<=': operator.le,
-}
-_STRING_OPS: Dict[str, Callable[[str, str], bool]] = {
-    'start': str.startswith,
-    'end': str.endswith,
-    'in': lambda haystack, needle: needle in haystack,
-}
-
 
 class Viessmann3E(SmartPlugin):
     """Hauptklasse des Viessmann3E SmartHomeNG Plugins.
@@ -129,7 +114,6 @@ class Viessmann3E(SmartPlugin):
         self.scanner: Optional[Open3EScanner] = None
         self._scan_attempts: int = 0
         self._initial_item_read_done: bool = False
-        self._filter_cache: Dict[Tuple[str, Any, str], List[Any]] = {}
         self._poll_lock = threading.Lock()
         self._lifecycle_lock = threading.Lock()
         self._install_lock = threading.Lock()
@@ -351,7 +335,6 @@ class Viessmann3E(SmartPlugin):
 
         # Item EINMALIG registrieren
         self.add_item(item, mapping=(ecu, did), config_data_dict=item_config, updating=viess3e_write)
-        self._invalidate_filter_cache()
 
         # Wenn viess3e_write aktiv ist, muss update_item als Listener zurückgegeben werden
         return self.update_item if viess3e_write else None
@@ -610,7 +593,6 @@ class Viessmann3E(SmartPlugin):
                 changed = True
 
         if changed:
-            self._invalidate_filter_cache()
             # neu aktivierte 'read_at_init'-Items beim nächsten poll_data() initial lesen
             self._initial_item_read_done = False
 
@@ -777,91 +759,22 @@ class Viessmann3E(SmartPlugin):
                     self.logger.error(f"Fehler beim Pollen von ECU '{ecu_data.get('name')}': {e}")
 
     # =========================================================================
-    # ITEM FILTER & ABFRAGE-HELPERS
+    # ITEM ABFRAGE-HELPERS
     # =========================================================================
 
-    def _invalidate_filter_cache(self) -> None:
-        """Verwirft alle gecachten Filterergebnisse (nach Änderung von Items oder Config)."""
-        self._filter_cache = {}
-
-    @staticmethod
-    def _to_number(raw: Any) -> Optional[Union[int, float]]:
-        """Wandelt einen Config-Wert sicher in int/float um (Bools und Unbrauchbares -> None)."""
-        if isinstance(raw, bool):
-            return None
-        if isinstance(raw, (int, float)):
-            return raw
-        if isinstance(raw, str):
-            try:
-                return float(raw) if '.' in raw else int(raw)
-            except ValueError:
-                return None
-        return None
-
-    @classmethod
-    def _config_matches(cls, config_data: Dict[str, Any], key: str, value: Any, op: str) -> bool:
-        """Prüft, ob ein Config-Eintrag die Filterbedingung erfüllt."""
-        if key not in config_data:
-            return False
-        raw_val = config_data[key]
-
-        num_op = _NUMERIC_OPS.get(op)
-        if num_op is not None:
-            num_val = cls._to_number(raw_val)
-            return num_val is not None and isinstance(value, (int, float)) and num_op(num_val, value)
-
-        str_op = _STRING_OPS.get(op)
-        if str_op is not None:
-            return str_op(str(raw_val), str(value))
-
-        return raw_val == value  # '=='
-
-    def _filter_items(self, filter_key: str = '', filter_value: Any = None, op: str = '==') -> List[Any]:
-        """Gibt eine Liste registrierter SmartHomeNG Items zurueck, gefiltert nach Config-Key und Wert.
-
-        Ergebnisse werden pro (Key, Wert, Operator) gecacht. Der Cache wird von
-        _invalidate_filter_cache() geleert. Es wird immer eine Kopie geliefert.
-
-        Args:
-            filter_key: Schluessel im 'config_data' Dict (z.B. 'read_cycle').
-            filter_value: Zielwert fuer den Vergleich.
-            op: Vergleichsoperator: '==', '>', '>=', '<', '<=', 'start', 'end', 'in'.
-
-        Returns:
-            Liste der passenden Item-Objekte.
-        """
-        if not filter_key or filter_value is None:
-            return [entry['item'] for entry in self._plg_item_dict.values()]
-
-        cache_key = (filter_key, filter_value, op)
-        cached = self._filter_cache.get(cache_key)
-        if cached is None:
-            cached = [
-                entry['item'] for entry in self._plg_item_dict.values()
-                if self._config_matches(entry.get('config_data', {}), filter_key, filter_value, op)
-            ]
-            self._filter_cache[cache_key] = cached
-        return list(cached)
-
-    def _is_active(self, item) -> bool:
-        """Liefert den aktuellen 'active'-Status eines Items."""
-        return bool((self.get_item_config(item) or {}).get('active'))
-
     def get_non_active_items(self) -> list:
-        return self._filter_items(filter_key="active", filter_value=False)
+        return self.get_item_list('active', False)
 
     def get_active_items(self) -> list:
-        return self._filter_items(filter_key="active", filter_value=True)
+        return self.get_item_list('active', True)
 
     def get_active_cyclic_items(self) -> list:
         """Gibt alle aktiven Items zurueck, die fuer die zyklische Abfrage konfiguriert sind."""
-        return [item for item in self._filter_items(filter_key="read_cycle", filter_value=0, op='>')
-                if self._is_active(item)]
+        return [item for item in self.get_active_items() if self.get_item_config(item)['read_cycle'] > 0]
 
     def get_active_init_items(self) -> list:
         """Gibt alle aktiven Items zurueck, die bei Start initiert werden sollen."""
-        return [item for item in self._filter_items(filter_key="read_init", filter_value=True)
-                if self._is_active(item)]
+        return [item for item in self.get_active_items() if self.get_item_config(item)['read_init']]
 
     # =========================================================================
     # KONFIGURATION & DATEIEN
