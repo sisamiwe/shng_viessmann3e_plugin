@@ -77,6 +77,20 @@
     }
   }
 </script>
+{% if open3e_status and open3e_status.missing %}
+<script>
+  function triggerInstall() {
+    if (confirm("{{ _('open3e von GitHub installieren?') }}")) {
+      jQuery.get('install_open3e', function (data) {
+        var text;
+        try { text = JSON.parse(data).message; }
+        catch (e) { text = String(data); }
+        alert(text);
+      });
+    }
+  }
+</script>
+{% endif %}
 {% if open3e_status and open3e_status.update_available %}
 <script>
   function triggerUpdateScan() {
@@ -233,6 +247,13 @@
             onclick="triggerScan()">
         <i class="fas fa-search"></i>&nbsp;{{ _('Geräte scannen') }}
     </button>
+    {% if open3e_status and open3e_status.missing %}
+    <button type="button" class="btn btn-shng btn-sm"
+            title="{{ _('Installiert open3e im Hintergrund, danach verbindet sich das Plugin') }}"
+            onclick="triggerInstall()">
+        <i class="fas fa-download"></i>&nbsp;{{ _('open3e installieren') }}
+    </button>
+    {% endif %}
     {% if open3e_status and open3e_status.update_available %}
     <button type="button" class="btn btn-shng btn-sm"
             title="{{ _('Neuere open3e-Version: aktualisieren, Plugin neu starten und Geräte scannen') }}"

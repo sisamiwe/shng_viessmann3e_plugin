@@ -89,7 +89,7 @@ class Viessmann3E(SmartPlugin):
         ALLOW_MULTIINSTANCE (bool): Flag, ob Mehrfachinstanzen erlaubt sind.
     """
 
-    PLUGIN_VERSION = '0.1.7'
+    PLUGIN_VERSION = '0.1.8'
     ALLOW_MULTIINSTANCE = False
 
     DEFAULT_COB: int = 0x680
@@ -188,6 +188,8 @@ class Viessmann3E(SmartPlugin):
         with self._lifecycle_lock:
             # Plugin alive setzen
             self.alive = True
+
+            self.did_log_writer.convert_log()
 
             # Ohne open3e kann keine Verbindung aufgebaut werden; das Plugin
             # bleibt im Degraded-Zustand, bis die Installation ausgelöst wurde.
@@ -289,7 +291,10 @@ class Viessmann3E(SmartPlugin):
             return self._register_total_item(item, str(viess3e_total).strip().lower())
 
         # Attribute auslesen
+        raw_did = self.get_iattr_value(item.conf, 'viess3e_did')
         viess3e_read_at_init = bool(self.get_iattr_value(item.conf, 'viess3e_read_at_init'))
+        # read_all_at_init gilt auch fuer Items, die nur eine DID haben
+        viess3e_read_at_init = viess3e_read_at_init or (self.read_all_at_init and raw_did is not None)
         viess3e_read_cycle = int(self.get_iattr_value(item.conf, 'viess3e_read_cycle') or 0)
         viess3e_write = bool(self.get_iattr_value(item.conf, 'viess3e_write'))
         viess3e_read_after_write = int(self.get_iattr_value(item.conf, 'viess3e_read_after_write') or 0)
@@ -298,9 +303,6 @@ class Viessmann3E(SmartPlugin):
         # Abbruch, wenn weder Lese- noch Schreibregel aktiv sind
         if not (viess3e_read_at_init or viess3e_read_cycle > 0 or viess3e_write):
             return None
-
-        # Setze read_at_init
-        viess3e_read_at_init = viess3e_read_at_init or self.read_all_at_init
 
         # ECU & DID verarbeiten
         raw_ecu = self.get_iattr_value(item.conf, 'viess3e_ecu')
@@ -314,7 +316,6 @@ class Viessmann3E(SmartPlugin):
             return None
 
         # DID auflösen
-        raw_did = self.get_iattr_value(item.conf, 'viess3e_did')
         did, sub_path = self._resolve_did(raw_did)
 
         if did is None:
@@ -757,7 +758,7 @@ class Viessmann3E(SmartPlugin):
 
             if is_init or self._total_nexttime.get(ecu, 0.0) <= currenttime:
                 to_reads.setdefault(ecu, set()).update(needed)
-            self._total_nexttime[ecu] = currenttime + max(1, self.energy_total_read_cycle)
+                self._total_nexttime[ecu] = currenttime + max(1, self.energy_total_read_cycle)
 
     def poll_all_data(self, ecu: Optional[int] = None) -> None:
         """Liest alle DIDs von allen oder einer spezifischen ECU."""

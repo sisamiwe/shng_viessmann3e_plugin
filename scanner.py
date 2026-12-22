@@ -15,27 +15,44 @@ from typing import Dict, List, Optional, Tuple
 # CAN/UDS-Stack. Fehlt eine Komponente, soll nicht der Import des ganzen
 # Plugins scheitern, sondern nur der Scan mit einer klaren Meldung.
 HAS_CAN_STACK = False
+HAS_OPEN3E = False
 _CAN_STACK_ERROR = ""
-try:
-    import udsoncan
-    # WORKAROUND: Blockade von SmartHomeNG durch udsoncan.setup_logging verhindern
-    udsoncan.setup_logging = lambda *args, **kwargs: None
-    import can
-    import isotp
-    from can.interfaces.socketcan import SocketcanBus
-    from udsoncan.client import Client as UdsClient
-    from udsoncan.connections import PythonIsoTpConnection
-    from udsoncan.services import ReadDataByIdentifier
-    HAS_CAN_STACK = True
-except Exception as _exc:  # ImportError, aber auch Plattformfehler (z.B. kein SocketCAN)
-    _CAN_STACK_ERROR = repr(_exc)
 
-try:
-    import open3e.Open3Edatapoints
-    import open3e.Open3Eenums
-    HAS_OPEN3E = True
-except Exception:
-    HAS_OPEN3E = False
+
+def _load_stack() -> None:
+    """Importiert CAN/UDS-Stack und open3e, soweit noch nicht geschehen.
+
+    Laeuft beim Import und erneut vor jedem Scan, damit ein nachtraeglich
+    installiertes open3e ohne Neustart von SmartHomeNG nutzbar ist.
+    """
+    global HAS_CAN_STACK, HAS_OPEN3E, _CAN_STACK_ERROR
+    global udsoncan, can, isotp, open3e, SocketcanBus, UdsClient, PythonIsoTpConnection, ReadDataByIdentifier
+
+    if not HAS_CAN_STACK:
+        try:
+            import udsoncan
+            # WORKAROUND: Blockade von SmartHomeNG durch udsoncan.setup_logging verhindern
+            udsoncan.setup_logging = lambda *args, **kwargs: None
+            import can
+            import isotp
+            from can.interfaces.socketcan import SocketcanBus
+            from udsoncan.client import Client as UdsClient
+            from udsoncan.connections import PythonIsoTpConnection
+            from udsoncan.services import ReadDataByIdentifier
+            HAS_CAN_STACK = True
+        except Exception as exc:  # ImportError, aber auch Plattformfehler (z.B. kein SocketCAN)
+            _CAN_STACK_ERROR = repr(exc)
+
+    if not HAS_OPEN3E:
+        try:
+            import open3e.Open3Edatapoints
+            import open3e.Open3Eenums
+            HAS_OPEN3E = True
+        except Exception:
+            HAS_OPEN3E = False
+
+
+_load_stack()
 
 DEFAULT_STARTCOB = 0x680
 DEFAULT_LASTCOB = 0x6ef
@@ -125,7 +142,7 @@ def make_client_config(p2_timeout: Optional[float] = None) -> dict:
 class Open3EScanner:
     """Spezialisierte Klasse zum Abscannen des CAN-Busses nach verfügbaren ECUs und DIDs."""
 
-    SCANNER_VERSION = '0.2.0'
+    SCANNER_VERSION = '0.2.1'
 
     _ENUM_LINE = re.compile(r"^(?P<name>.*?)\s*\(\s*(?P<num>\d+)\s*\)")
 
@@ -552,6 +569,7 @@ class Open3EScanner:
 
     def _ensure_can_stack(self) -> None:
         """Prüft, ob der CAN/UDS-Stack verfügbar ist, sonst RuntimeError."""
+        _load_stack()
         if not HAS_CAN_STACK:
             raise RuntimeError(
                 f"CAN/UDS-Bibliotheken fehlen oder sind nicht ladbar ({_CAN_STACK_ERROR})."
@@ -651,6 +669,7 @@ class Open3EScanner:
             delay_ms: Pause zwischen zwei DID-Anfragen in Millisekunden.
             max_consecutive_timeouts: Abbruch des DID-Scans einer ECU nach so vielen Timeouts in Folge.
         """
+        _load_stack()
         if not HAS_CAN_STACK:
             self.logger.error("CAN/UDS-Bibliotheken fehlen oder sind nicht ladbar (%s). Cannot depict system.", _CAN_STACK_ERROR)
             return

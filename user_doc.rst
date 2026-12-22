@@ -1,8 +1,6 @@
 viessmann3e
 ===========
 
-.. image:: assets/webif_tab1.jpg
-
 Dieses Plugin liest und schreibt Werte einer Viessmann-Vitotronic-Heizung
 (ONE BASE / E3-Generation) über den CAN-Bus mit der Bibliothek **Open3E**.
 Dazu verbindet es SmartHomeNG-Items mit den Datenpunkten (DIDs) der
@@ -15,8 +13,9 @@ Voraussetzungen
 - Ein am Heizungssystem angebundener CAN-Bus (z. B. ``can0``), erreichbar
   über Python-``can`` (``python-can``).
 - Die Bibliothek **open3e**. Ist sie nicht installiert, kann sie über das
-  Webinterface automatisch von GitHub installiert bzw. aktualisiert werden
-  (siehe ``install_open3e`` / ``update_open3e``). Benötigte Python-Pakete
+  Webinterface von GitHub installiert bzw. aktualisiert werden
+  (Button **open3e installieren**, siehe auch ``install_open3e`` /
+  ``update_open3e``). Benötigte Python-Pakete
   sind in ``requirements.txt`` aufgeführt.
 - ``git`` muss installiert sein, wenn open3e von GitHub
   (``git+https://...``) installiert/aktualisiert wird.
@@ -220,7 +219,17 @@ Dateien im Plugin-Datenverzeichnis
 .. code-block:: text
 
    log_dids.json             Ereignisliste (an/aus) aller Kategorien
-   did_active_snapshot.json  zuletzt aktiver Meldebestand je ECU/Kategorie
+   log_dids.v1.json          Kopie des Logs im frueheren Format (einmalig, beim
+                             Start nach der Umstellung)
+   log_dids_active_snapshot.json  zuletzt aktiver Meldebestand je ECU/Kategorie
+
+``log_dids.json`` behält alle Ereignisse, eine Zeile je Ereignis. ``Fields``
+nennt die Spalten der Zeilen in ``ListEntries``, ``IDs`` ordnet jedem Text
+seine Meldungs-ID zu. ``Timestamp`` und ``Level`` ergeben sich aus
+``DateTime`` und ``Category``; abweichende Werte stehen als Objekt am Ende
+einer Zeile. ``DidLogWriter.decode_log()`` liefert die Ereignisse wieder als
+vollständige Objekte.
+``log_dids_active_snapshot.json`` ist genauso aufgebaut.
 
 Die Dateien sind JSON und können von Logiken oder externen Systemen eingelesen
 werden (z. B. für Benachrichtigungen bei neuen Fehlern). Das Schreiben erfolgt

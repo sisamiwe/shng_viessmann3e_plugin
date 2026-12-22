@@ -28,6 +28,9 @@ plugin_translations:
     'Items für diese Instanz definiert': {'de': '=', 'en': 'items defined for this instance'}
 
     'Items':               {'de': '=', 'en': 'Items'}
+    'open3e installieren': {'de': '=', 'en': 'Install open3e'}
+    'open3e von GitHub installieren?': {'de': '=', 'en': 'Install open3e from GitHub?'}
+    'Installiert open3e im Hintergrund, danach verbindet sich das Plugin': {'de': '=', 'en': 'Installs open3e in the background, then the plugin connects'}
     'Pfad':                {'de': '=', 'en': 'Path'}
     'ECU':                 {'de': '=', 'en': 'ECU'}
     'DID':                 {'de': '=', 'en': 'DID'}

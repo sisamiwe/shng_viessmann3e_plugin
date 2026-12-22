@@ -1,0 +1,118 @@
+"""Contract- und Regressionstests fuer priv_viessmann3e."""
+
+import json
+import sys
+import tempfile
+import types
+import unittest
+from unittest import mock
+
+from plugins.priv_viessmann3e import Viessmann3E, client, scanner
+from plugins.priv_viessmann3e.webif import WebInterface
+from tests.mock.core import MockSmartHome
+from tests.plugin_contract._mockitem import MockItem
+from tests.plugin_contract.base import BasePluginContractTest
+from tests.plugin_contract.with_yaml import YamlPluginContractTest
+
+ECU = 0x680
+
+
+class TestViessmann3E(BasePluginContractTest, YamlPluginContractTest):
+    PLUGIN_CLASS = Viessmann3E
+    PLUGIN_INIT_PARAMS = {
+        'can_port': 'can0',
+        'pause_item': '',
+        'read_all_at_init': True,
+        'open3e_update_check': False,
+        'enable_energy_totals': True,
+        'energy_total_read_cycle': 60,
+        'energy_total_crosscheck': False,
+    }
+    ITEM_ATTR_SETS = [{'viess3e_did': '268', 'viess3e_read_cycle': 60}]
+
+    def setUp(self):
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        self.sh = MockSmartHome()
+        self.sh.get_vardir = lambda: tmp.name
+        super().setUp()
+        self.plugin.devices = {ECU: {'dids': {268: None, 548: None, 923: None}}}
+
+    def test_total_source_dids_are_read_again_after_one_cycle(self):
+        self.plugin._total_source_ecus = {ECU}
+        reads = []
+        for now in range(0, 180, 15):
+            plan = {}
+            self.plugin._extend_plan_with_totals(plan, float(now), now == 0)
+            if plan:
+                self.assertEqual(plan, {ECU: {548, 923}})
+                reads.append(now)
+        self.assertEqual(reads, [0, 60, 120])
+
+    def test_read_all_at_init_includes_item_with_only_a_did(self):
+        item = MockItem('test.only_did', {'viess3e_did': '268'})
+        self.plugin.parse_item(item)
+        self.assertEqual(self.plugin.get_active_init_items(), [item])
+        self.assertEqual(self.plugin.get_active_cyclic_items(), [])
+
+    def test_item_with_only_a_did_is_ignored_without_read_all_at_init(self):
+        self.plugin.read_all_at_init = False
+        self.plugin.parse_item(MockItem('test.only_did', {'viess3e_did': '268'}))
+        self.assertEqual(self.plugin.get_item_list(), [])
+
+    def test_read_all_at_init_ignores_foreign_items(self):
+        self.plugin.parse_item(MockItem('test.foreign', {'knx_dpt': '1'}))
+        self.assertEqual(self.plugin.get_item_list(), [])
+
+    def test_webif_install_calls_plugin(self):
+        webif = WebInterface.__new__(WebInterface)
+        webif.plugin = mock.Mock()
+        webif.plugin.install_open3e.return_value = 'gestartet'
+        self.assertEqual(json.loads(webif.install_open3e()), {'success': True, 'message': 'gestartet'})
+
+
+def _fake_modules() -> dict:
+    """Stellvertreter fuer die erst nachtraeglich installierten Pakete."""
+    names = (
+        'udsoncan',
+        'udsoncan.client',
+        'udsoncan.connections',
+        'udsoncan.services',
+        'can',
+        'can.interfaces',
+        'can.interfaces.socketcan',
+        'isotp',
+        'open3e',
+        'open3e.Open3Edatapoints',
+        'open3e.Open3Eenums',
+        'open3e.Open3Eclass',
+    )
+    modules = {name: types.ModuleType(name) for name in names}
+    for name, module in modules.items():
+        parent, _, child = name.rpartition('.')
+        if parent:
+            setattr(modules[parent], child, module)
+    modules['udsoncan'].setup_logging = lambda: 'original'
+    modules['udsoncan.client'].Client = object
+    modules['udsoncan.connections'].PythonIsoTpConnection = object
+    modules['udsoncan.services'].ReadDataByIdentifier = object
+    modules['can.interfaces.socketcan'].SocketcanBus = object
+    modules['open3e.Open3Eclass'].O3Eclass = object
+    return modules
+
+
+class TestLateInstall(unittest.TestCase):
+    """open3e und CAN-Stack werden erst nach dem Plugin-Import installiert."""
+
+    def test_scanner_loads_stack_installed_after_import(self):
+        with mock.patch.dict(sys.modules, _fake_modules()), mock.patch.dict(vars(scanner)):
+            scanner.HAS_CAN_STACK = scanner.HAS_OPEN3E = False
+            scanner.Open3EScanner()._ensure_can_stack()
+            self.assertTrue(scanner.HAS_OPEN3E)
+
+    def test_client_silences_udsoncan_logging_after_late_install(self):
+        modules = _fake_modules()
+        with mock.patch.dict(sys.modules, modules), mock.patch.dict(vars(client)):
+            client.HAS_OPEN3E = False
+            self.assertTrue(client.open3e_available())
+            self.assertIsNone(modules['udsoncan'].setup_logging())

@@ -2,6 +2,9 @@ from __future__ import annotations
 
 import datetime
 import json
+import os
+import shutil
+import threading
 import time
 from collections import defaultdict
 from pathlib import Path
@@ -39,6 +42,11 @@ class DidLogWriter:
     # Schreib-Amplifikation bei schnellen DID-Wechseln zu begrenzen.
     SNAPSHOT_MIN_INTERVAL: float = 5.0
 
+    # Kompaktes Log-Format: eine Zeile je Ereignis, die ID einmal je Text.
+    LOG_VERSION: int = 3
+    ROW_VERSIONS: Tuple[int, ...] = (2, 3)  # zeilenweise Formate, die gelesen werden
+    LOG_FIELDS: Tuple[str, ...] = ("DateTime", "Category", "Text", "Active", "Unknown", "ECU")
+
     def __init__(self, config_data_path: Path, logger: Any) -> None:
         self.config_data_path = Path(config_data_path)
         self.logger = logger
@@ -54,6 +62,8 @@ class DidLogWriter:
         self._active_seen: set = set()
         self._snapshot_dirty: bool = False
         self._last_snapshot_save: float = 0.0
+        # Poll, Nachlesen und Webinterface liefern aus verschiedenen Threads
+        self._log_lock = threading.Lock()
 
     @classmethod
     def supports_did(cls, did_id: Optional[int]) -> bool:
@@ -69,7 +79,8 @@ class DidLogWriter:
         """Prüft, ob die DID für das DID-Log relevant ist, und schreibt sie ggf. fort."""
         if value is None or not self.supports_did(did_id):
             return False
-        self.write_log_did_entries(value, log_file=log_file, did_id=did_id, ecu=ecu)
+        with self._log_lock:
+            self.write_log_did_entries(value, log_file=log_file, did_id=did_id, ecu=ecu)
         return True
 
     @classmethod
@@ -130,7 +141,28 @@ class DidLogWriter:
         )
 
     def _snapshot_path(self) -> Path:
-        return self.config_data_path / "did_active_snapshot.json"
+        return self.config_data_path / "log_dids_active_snapshot.json"
+
+    @classmethod
+    def _snapshot_entries(cls, data: Dict[str, Any]) -> List[Dict[str, Any]]:
+        """Liefert die aktiven Meldungen eines Snapshots, aus jedem bisherigen Format.
+
+        Raises:
+            ValueError, KeyError, TypeError, AttributeError: Wenn der Inhalt nicht lesbar ist.
+        """
+        if data.get("Version") in cls.ROW_VERSIONS:
+            return cls.decode_log(data)
+
+        entries = []
+        for ecu_str, categories in data["ByEcu"].items():
+            if isinstance(categories, list):
+                categories = {"Status": categories}
+            for category, raw_entries in categories.items():
+                for raw in raw_entries:
+                    norm = cls._normalize_entry(raw, ecu=int(ecu_str), default_category=category)
+                    if norm and norm.get("ID") is not None:
+                        entries.append(norm)
+        return entries
 
     def _load_snapshot(self) -> None:
         if self._snapshot_loaded:
@@ -146,25 +178,14 @@ class DidLogWriter:
             return
 
         try:
-            snap_data = json.loads(snap_path.read_text(encoding="utf-8"))
-            by_ecu = snap_data.get("ByEcu", {}) if isinstance(snap_data, dict) else {}
-            for ecu_str, cat_or_entries in by_ecu.items():
-                ecu_int = int(ecu_str)
-                categories = {"Status": cat_or_entries} if isinstance(cat_or_entries, list) else cat_or_entries
-                if not isinstance(categories, dict):
-                    continue
-
-                for category, entries in categories.items():
-                    if not isinstance(entries, list):
-                        continue
-                    cat_map: Dict[EntryKey, Dict[str, Any]] = {}
-                    for raw in entries:
-                        norm = self._normalize_entry(raw, ecu=ecu_int, default_category=category)
-                        if norm and norm.get("ID") is not None:
-                            cat_map[self._entry_key(norm)] = norm
-                    self._active_by_ecu_cat[ecu_int][category] = cat_map
-        except (json.JSONDecodeError, OSError, ValueError) as exc:
+            entries = self._snapshot_entries(json.loads(snap_path.read_text(encoding="utf-8")))
+        except (OSError, ValueError, KeyError, TypeError, AttributeError) as exc:
             self.logger.warning(f"DID-Active-Snapshot konnte nicht geladen werden: {exc}")
+            return
+
+        for entry in entries:
+            categories = self._active_by_ecu_cat[entry.get("ECU") or 0]
+            categories.setdefault(entry.get("Category"), {})[self._entry_key(entry)] = entry
 
     def _mark_snapshot_dirty(self) -> None:
         """Merkt eine geänderte aktiven Menge und schreibt den Snapshot getaktet."""
@@ -178,34 +199,186 @@ class DidLogWriter:
             self._save_snapshot()
 
     def _save_snapshot(self) -> None:
-        snap_path = self._snapshot_path()
-        payload = {
-            "UpdatedAt": datetime.datetime.now().astimezone().strftime("%Y-%m-%d %H:%M:%S"),
-            "ByEcu": {
-                str(ecu): {
-                    category: list(entries.values())
-                    for category, entries in cat_dict.items()
-                }
-                for ecu, cat_dict in self._active_by_ecu_cat.items()
-            },
-        }
-        try:
-            snap_path.parent.mkdir(parents=True, exist_ok=True)
-            snap_path.write_text(json.dumps(payload, ensure_ascii=False, indent=2), encoding="utf-8")
+        entries = [
+            entry
+            for categories in self._active_by_ecu_cat.values()
+            for active in categories.values()
+            for entry in active.values()
+        ]
+        if self._write_log(self._snapshot_path(), entries):
             self._snapshot_dirty = False
             self._last_snapshot_save = time.monotonic()
-        except OSError as exc:
-            self.logger.error(f"DID-Active-Snapshot schreiben fehlgeschlagen: {exc}")
 
-    def _load_existing_entries(self, path: Path) -> List[Dict[str, Any]]:
+    @staticmethod
+    def _local_datetime(timestamp: Any) -> Optional[str]:
+        """Lokale Zeit zu einem Zeitstempel in Millisekunden oder None."""
+        if not isinstance(timestamp, (int, float)):
+            return None
+        try:
+            return datetime.datetime.fromtimestamp(timestamp // 1000).strftime("%Y-%m-%d %H:%M:%S")
+        except (OverflowError, OSError, ValueError):
+            return None
+
+    @staticmethod
+    def _default_level(category: Any) -> Any:
+        return "State" if category == "Status" else category
+
+    @classmethod
+    def _timestamp_text(cls, timestamp: Any) -> Optional[str]:
+        """Lokale Zeit mit Millisekunden, sofern der Zeitstempel welche hat."""
+        text = cls._local_datetime(timestamp)
+        if text is None or not timestamp % 1000:
+            return text
+        return f"{text}.{int(timestamp % 1000):03d}"
+
+    @staticmethod
+    def _parse_timestamp(text: Optional[str]) -> Optional[int]:
+        """Gegenstueck zu _timestamp_text: Zeitstempel in Millisekunden."""
+        if text is None:
+            return None
+        seconds, _, millis = text.partition(".")
+        moment = datetime.datetime.strptime(seconds, "%Y-%m-%d %H:%M:%S")
+        return int(moment.timestamp()) * 1000 + int(millis or 0)
+
+    @classmethod
+    def encode_log(cls, entries: List[Dict[str, Any]]) -> str:
+        """Serialisiert Ereignisse verlustfrei und zeilenweise.
+
+        Die ``ID`` steht einmal je Text in ``IDs``, ``Timestamp`` und ``Level``
+        werden beim Lesen abgeleitet. Weicht ein Wert davon ab, steht er als
+        Dict am Ende der jeweiligen Zeile.
+        """
+
+        def dump(value: Any) -> str:
+            return json.dumps(value, ensure_ascii=False, separators=(", ", ": "))
+
+        ids: Dict[str, Any] = {}
+        rows: List[str] = []
+        for entry in entries:
+            name = entry.get("Text")
+            if isinstance(name, str):
+                ids.setdefault(name, entry.get("ID"))
+            when = cls._timestamp_text(entry.get("Timestamp"))
+            derived = {
+                "ID": ids.get(name),
+                "Timestamp": cls._parse_timestamp(when),
+                "DateTime": when.partition(".")[0] if when else None,
+                "Level": cls._default_level(entry.get("Category")),
+            }
+            active = "an" if entry.get("Active") else "aus"
+            row = [when, entry.get("Category"), name, active, entry.get("Unknown"), entry.get("ECU")]
+            extra = {key: entry.get(key) for key, value in derived.items() if entry.get(key) != value}
+            if extra:
+                row.append(extra)
+            rows.append(dump(row))
+
+        id_lines = ",\n".join(f"  {dump(name)}: {dump(value)}" for name, value in sorted(ids.items()))
+        return (
+            f'{{"Version":{cls.LOG_VERSION},\n'
+            f'"Count": {len(rows)},\n'
+            f'"Fields": {dump(cls.LOG_FIELDS)},\n'
+            f'"IDs": {{\n{id_lines}\n}},\n'
+            '"ListEntries": [\n' + ",\n".join(rows) + "\n]}\n"
+        )
+
+    @classmethod
+    def decode_log(cls, data: Dict[str, Any]) -> List[Dict[str, Any]]:
+        """Liefert die Ereignisse als Dicts, aus jedem bisherigen Format.
+
+        Raises:
+            ValueError, KeyError, TypeError: Wenn der Inhalt nicht lesbar ist.
+        """
+        if data.get("Version") not in cls.ROW_VERSIONS:
+            entries = [cls._normalize_entry(raw) for raw in data["ListEntries"]]
+            if not all(entries):
+                raise ValueError("unbekannter Eintrag im Log")
+            return entries
+
+        fields = data["Fields"]
+        entries = []
+        for row in data["ListEntries"]:
+            entry = dict(zip(fields, row))
+            entry["Active"] = entry["Active"] in (1, "an")
+            if "ID" in fields:
+                entry["Text"] = data["Texts"].get(str(entry["ID"]))
+            else:
+                entry["ID"] = data["IDs"].get(entry["Text"])
+            if "Timestamp" in fields:
+                entry["DateTime"] = cls._local_datetime(entry["Timestamp"])
+            else:
+                when = entry["DateTime"]
+                entry["Timestamp"] = cls._parse_timestamp(when)
+                entry["DateTime"] = when.partition(".")[0] if when else None
+            entry["Level"] = cls._default_level(entry["Category"])
+            if len(row) > len(fields):
+                entry.update(row[len(fields)])
+            entries.append(entry)
+        return entries
+
+    def _load_existing_entries(self, path: Path) -> Optional[List[Dict[str, Any]]]:
+        """Liest das Log. None bedeutet: vorhanden, aber nicht lesbar."""
         if not path.exists():
             return []
         try:
             data = json.loads(path.read_text(encoding="utf-8"))
-            raw_entries = data.get("ListEntries", []) if isinstance(data, dict) else []
-            return [norm for e in raw_entries if (norm := self._normalize_entry(e))]
-        except (json.JSONDecodeError, OSError):
-            return []
+            entries = self.decode_log(data)
+            if data.get("Version") not in self.ROW_VERSIONS:
+                # Original einmalig behalten, bevor es im neuen Format ueberschrieben wird
+                backup = path.with_name(f"{path.stem}.v1{path.suffix}")
+                if not backup.exists():
+                    shutil.copy2(path, backup)
+            return entries
+        except (OSError, ValueError, KeyError, TypeError, AttributeError) as exc:
+            self.logger.error(f"Log-File {path} nicht lesbar, es wird nicht ueberschrieben: {exc}")
+            return None
+
+    def _write_log(self, path: Path, entries: List[Dict[str, Any]]) -> bool:
+        """Schreibt Meldungen atomar im Zeilenformat, True bei Erfolg."""
+        tmp_path = path.with_name(path.name + ".tmp")
+        try:
+            path.parent.mkdir(parents=True, exist_ok=True)
+            tmp_path.write_text(self.encode_log(entries), encoding="utf-8")
+            os.replace(tmp_path, path)
+        except OSError as exc:
+            self.logger.error(f"{path.name} schreiben fehlgeschlagen: {exc}")
+            return False
+        return True
+
+    def _needs_conversion(self, path: Path) -> bool:
+        """True, wenn die Datei vorhanden ist und nicht im aktuellen Format vorliegt."""
+        marker = f'{{"Version":{self.LOG_VERSION},'
+        try:
+            with path.open(encoding="utf-8") as fh:
+                return fh.read(len(marker)) != marker
+        except FileNotFoundError:
+            return False
+        except (OSError, UnicodeDecodeError):
+            return True  # das Laden meldet die Ursache
+
+    def convert_log(self) -> None:
+        """Stellt Ereignislog und Snapshot auf das aktuelle Format um."""
+        log_path = self.config_data_path / "log_dids.json"
+        with self._log_lock:
+            old_snapshot = self.config_data_path / "did_active_snapshot.json"
+            if old_snapshot.exists() and not self._snapshot_path().exists():
+                try:
+                    os.replace(old_snapshot, self._snapshot_path())
+                except OSError as exc:
+                    self.logger.error(f"{old_snapshot.name} umbenennen fehlgeschlagen: {exc}")
+
+            if self._needs_conversion(log_path):
+                entries = self._load_existing_entries(log_path)
+                if entries is not None and self._write_log(log_path, entries):
+                    self.logger.info(f"Ereignislog auf das aktuelle Format umgestellt ({len(entries)} Eintraege).")
+
+            if self._needs_conversion(self._snapshot_path()):
+                try:
+                    self._snapshot_entries(json.loads(self._snapshot_path().read_text(encoding="utf-8")))
+                except (OSError, ValueError, KeyError, TypeError, AttributeError) as exc:
+                    self.logger.warning(f"DID-Active-Snapshot nicht lesbar, keine Umstellung: {exc}")
+                    return
+                self._load_snapshot()
+                self._save_snapshot()
 
     def _build_activated_entry(
         self,
@@ -359,6 +532,8 @@ class DidLogWriter:
 
         path = Path(log_file) if log_file else self.config_data_path / "log_dids.json"
         existing = self._load_existing_entries(path)
+        if existing is None:
+            return
         seen = {self._dedup_key(e) for e in existing}
 
         added_any = False
@@ -379,11 +554,4 @@ class DidLogWriter:
             )
         )
 
-        try:
-            path.parent.mkdir(parents=True, exist_ok=True)
-            path.write_text(
-                json.dumps({"Count": len(existing), "ListEntries": existing}, ensure_ascii=False, indent=2),
-                encoding="utf-8",
-            )
-        except OSError as exc:
-            self.logger.error(f"Log-File schreiben fehlgeschlagen: {exc}")
+        self._write_log(path, existing)

@@ -122,6 +122,10 @@ def _try_import_open3e() -> bool:
     except ImportError:  # schließt ModuleNotFoundError ein
         return False
 
+    # Auch nach einer Nachinstallation noetig: O3Eclass ruft udsoncan.setup_logging auf
+    import udsoncan
+    udsoncan.setup_logging = lambda *args, **kwargs: None
+
     O3Eclass = cls
     HAS_OPEN3E = True
     global LOADED_VERSION
@@ -310,7 +314,7 @@ CallbackType = Callable[[int, str, Any], None]
 class Open3EClient:
     """Kompakter Wrapper um :class:`open3e.Open3Eclass.O3Eclass`."""
 
-    CLIENT_VERSION = '0.1.2'
+    CLIENT_VERSION = '0.1.3'
 
     # =========================================================================
     # LEBENSZYKLUS & VERBINDUNG (Lifecycle & Connection)
