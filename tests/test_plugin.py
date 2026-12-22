@@ -3,6 +3,7 @@
 import json
 import sys
 import tempfile
+import threading
 import types
 import unittest
 from unittest import mock
@@ -107,6 +108,84 @@ class TestNameAccess(unittest.TestCase):
     def test_lookup_did_without_connection(self):
         self.client.o3e = None
         self.assertIsNone(self.client.lookup_did('OutsideTemperatureSensor'))
+
+
+class FakeGuard:
+    """Bus-Waechter von open3e: gesperrt, solange ``held`` gesetzt ist."""
+
+    held = False
+
+    def blocked(self):
+        return self.held
+
+    def status(self):
+        return {'state': 'hold'}
+
+
+class TestBusGuard(unittest.TestCase):
+    """Sperre des Bus-Waechters: nichts als Fehler melden, nichts verlieren."""
+
+    def setUp(self):
+        self.guard = FakeGuard()
+        self.read = []
+        self.hold_after = None
+
+        def read_by_did(did, raw):
+            if self.guard.held:
+                raise client.BusGuardBlocked(self.guard.status())
+            self.read.append(did)
+            self.guard.held = did == self.hold_after
+            return 1, 'Name', did
+
+        self.client = client.Open3EClient()
+        self.client.o3e = mock.Mock(guard=self.guard, readByDid=read_by_did)
+
+        self.plugin = Viessmann3E.__new__(Viessmann3E)
+        self.plugin.logger = mock.Mock()
+        self.plugin.alive = True
+        self.plugin._poll_lock = threading.Lock()
+        self.plugin._bus_hold_logged = False
+        self.plugin._deferred_reads = {}
+        self.plugin.did_log_writer = mock.Mock()
+        self.plugin.clients = {ECU: {'client': self.client, 'name': 'ecu'}}
+        self.plugin.build_read_plan = mock.Mock(return_value={ECU: [1, 2, 3]})
+
+    def test_nothing_is_planned_and_one_warning_while_held(self):
+        self.guard.held = True
+        self.plugin.poll_data()
+        self.plugin.poll_data()
+        self.plugin.build_read_plan.assert_not_called()
+        self.plugin.logger.warning.assert_called_once()
+        self.plugin.logger.error.assert_not_called()
+
+    def test_interrupted_reads_are_caught_up_after_the_hold(self):
+        self.hold_after = 1
+        self.plugin.poll_data()
+        self.assertEqual(self.read, [1])
+
+        self.guard.held, self.hold_after = False, None
+        self.plugin.build_read_plan.return_value = {}
+        self.plugin.poll_data()
+        self.assertEqual(sorted(self.read), [1, 1, 2, 3])
+        self.plugin.logger.warning.assert_called_once()
+
+    def test_read_and_write_do_not_log_errors_while_held(self):
+        self.guard.held = True
+        self.client.logger = mock.Mock()
+        self.client.o3e.writeByDid.side_effect = client.BusGuardBlocked(self.guard.status())
+        self.assertIsNone(self.client.read_did(1))
+        self.assertFalse(self.client.write_did(1, 2))
+        self.client.logger.error.assert_not_called()
+
+
+class TestOpen3eVersion(unittest.TestCase):
+    """Installiert wird genau das vorgesehene Release."""
+
+    def test_update_is_offered_only_for_older_versions(self):
+        self.assertTrue(client.OPEN3E_PIP_SPEC.endswith(f'@v{client.OPEN3E_VERSION}'))
+        self.assertTrue(client.open3e_update_available('0.8.1'))
+        self.assertFalse(client.open3e_update_available(client.OPEN3E_VERSION))
+        self.assertFalse(client.open3e_update_available('99.0'))
 
 
 class TestWebIfData(unittest.TestCase):

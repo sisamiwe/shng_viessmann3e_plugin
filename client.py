@@ -9,7 +9,6 @@ import shutil
 import subprocess
 import sys
 import threading
-import urllib.request
 from typing import Any, Callable, Dict, List, Optional, Tuple
 
 # WORKAROUND: Blockade von SmartHomeNG durch udsoncan.setup_logging verhindern
@@ -25,10 +24,10 @@ except ImportError:
 # =============================================================================
 
 OPEN3E_PACKAGE = "open3e"
-OPEN3E_PIP_SPEC = "git+https://github.com/open3e/open3e.git"
-OPEN3E_URL = "https://raw.githubusercontent.com/open3e/open3e/master/pyproject.toml"
+# Festes Release: neue open3e-Versionen ändern Datenpunkte, daher bewusst anheben.
+OPEN3E_VERSION = "0.9.0"
+OPEN3E_PIP_SPEC = f"git+https://github.com/open3e/open3e.git@v{OPEN3E_VERSION}"
 PIP_TIMEOUT = 300   # Sekunden
-HTTP_TIMEOUT = 10   # Sekunden
 
 _module_logger = logging.getLogger("client")
 _pip_lock = threading.Lock()  # nie zwei pip-Läufe gleichzeitig
@@ -48,6 +47,13 @@ except ImportError:
 HAS_OPEN3E = False
 O3Eclass = None
 LOADED_VERSION = "unknown"
+
+
+class BusGuardBlocked(Exception):
+    """Platzhalter: open3e vor 0.8.0 kennt den Bus-Wächter nicht.
+
+    Wird beim Import von open3e durch dessen gleichnamige Klasse ersetzt.
+    """
 
 
 def _run_pip_install(spec: str, upgrade: bool = False, timeout: int = PIP_TIMEOUT) -> Tuple[bool, str]:
@@ -113,7 +119,7 @@ def _try_import_open3e() -> bool:
     Returns:
         True, wenn ``O3Eclass`` verfügbar ist.
     """
-    global O3Eclass, HAS_OPEN3E
+    global O3Eclass, HAS_OPEN3E, BusGuardBlocked
 
     if HAS_OPEN3E:
         return True
@@ -125,6 +131,12 @@ def _try_import_open3e() -> bool:
     # Auch nach einer Nachinstallation noetig: O3Eclass ruft udsoncan.setup_logging auf
     import udsoncan
     udsoncan.setup_logging = lambda *args, **kwargs: None
+
+    try:
+        from open3e.Open3EbusGuard import BusGuardBlocked as guard_error
+        BusGuardBlocked = guard_error
+    except ImportError:
+        pass
 
     O3Eclass = cls
     HAS_OPEN3E = True
@@ -179,16 +191,13 @@ def open3e_installed_version() -> str:
     return _installed_version()
 
 
-def open3e_available_version(timeout: float = HTTP_TIMEOUT) -> str:
-    """Verfügbare open3e-Version von GitHub (Netzwerk) oder 'unknown' bei Fehlern."""
-    try:
-        return _fetch_remote_version(timeout)
-    except Exception:
-        return "unknown"
+def open3e_available_version() -> str:
+    """Von diesem Plugin vorgesehene open3e-Version (kein Netzwerkzugriff)."""
+    return OPEN3E_VERSION
 
 
 def open3e_update_available(installed: Optional[str] = None, available: Optional[str] = None) -> bool:
-    """True, wenn auf GitHub eine neuere open3e-Version verfügbar ist."""
+    """True, wenn die installierte open3e-Version älter als die vorgesehene ist."""
     if installed is None:
         installed = _installed_version()
     if available is None:
@@ -253,38 +262,6 @@ def reload_open3e() -> Tuple[bool, str]:
 # Import-Nebeneffekt: rein lesender Import-Versuch, KEIN pip / Netzwerk.
 # Eine etwaige Installation erfolgt bewusst erst über install_open3e_blocking().
 _try_import_open3e()
-
-
-def _parse_pyproject_version(text: str) -> str:
-    """Extrahiert die Version aus dem Text einer pyproject.toml.
-
-    Nutzt tomllib/tomli, falls vorhanden, sonst einen Regex-Fallback.
-
-    Returns:
-        Versionsstring oder 'unknown' (z.B. bei dynamischer Version).
-    """
-    try:
-        import tomllib            # Python 3.11+
-    except ModuleNotFoundError:
-        m = re.search(r'''^version\s*=\s*["']([^"']+)["']''', text, re.M)
-        return m.group(1) if m else "unknown"
-
-    data = tomllib.loads(text)
-    return (
-        data.get("project", {}).get("version")
-        or data.get("tool", {}).get("poetry", {}).get("version")
-        or "unknown"
-    )
-
-
-def _fetch_remote_version(timeout: float = HTTP_TIMEOUT) -> str:
-    """Lädt die pyproject.toml von GitHub (nur Standardbibliothek) und liest die Version.
-
-    Raises:
-        Exception: Bei Netzwerk- oder Parse-Fehlern (vom Aufrufer abzufangen).
-    """
-    with urllib.request.urlopen(OPEN3E_URL, timeout=timeout) as resp:
-        return _parse_pyproject_version(resp.read().decode("utf-8"))
 
 
 def _release_tuple(text: str) -> Tuple[int, ...]:
@@ -519,12 +496,22 @@ class Open3EClient:
         """Liest ein DID roh (hex) und emittiert den Rohwert als Fallback."""
         try:
             raw_val, idstr = self.read_did_raw(did, binary=False)
+        except BusGuardBlocked as exc:
+            self.logger.info(f"DID {did} nicht gelesen: {exc}")
+            return None
         except Exception as exc:
             self.logger.error(f"DID {did}: Rohlesen als Fallback fehlgeschlagen: {exc}")
             return None
         self.data[did] = {"value": raw_val, "idstr": idstr}
         self._emit(did, idstr, raw_val)
         return raw_val
+
+    def bus_hold(self) -> Optional[str]:
+        """Meldungstext, solange der Bus-Wächter von open3e das Senden sperrt, sonst None."""
+        guard = getattr(self.o3e, "guard", None)
+        if guard is None or not guard.blocked():
+            return None
+        return str(BusGuardBlocked(guard.status()))
 
     def read_did(self, did: int) -> Optional[Any]:
         """Liest ein einzelnes DID per UDS, emittiert den Wert und gibt ihn zurueck.
@@ -545,6 +532,9 @@ class Open3EClient:
 
             try:
                 result = o3e.readByDid(did, raw=False)
+            except BusGuardBlocked as exc:
+                self.logger.info(f"DID {did} nicht gelesen: {exc}")
+                return None
             except Exception as exc:
                 self.logger.error(f"Fehler beim Lesen von DID {did}: {exc}", exc_info=True)
                 return None
@@ -558,14 +548,20 @@ class Open3EClient:
         self.logger.debug(f"Lese DID {did}: Ergebnis = {result}")
         return self._process_read_result(result)
 
-    def read_dids(self, dids: List[int]) -> None:
+    def read_dids(self, dids: List[int]) -> bool:
         """Liest eine Liste von DIDs per UDS und emittiert deren Werte.
 
         Args:
             dids: Liste von DID-Nummern.
+
+        Returns:
+            False, wenn der Bus-Wächter das Lesen unterbrochen hat, sonst True.
         """
         for did in dids:
             self.read_did(did)
+            if self.bus_hold():
+                return False
+        return True
 
     def read_all_dids(self) -> List[List[Any]]:
         """Liest alle verfuegbaren DIDs per UDS und emittiert die Werte.
@@ -580,6 +576,9 @@ class Open3EClient:
 
             try:
                 data_list = o3e.readAll(raw=False) or []
+            except BusGuardBlocked as exc:
+                self.logger.warning(f"Lesen aller DIDs abgebrochen: {exc}")
+                return []
             except Exception as exc:
                 self.logger.error(f"Fehler beim Lesen aller DIDs: {exc}", exc_info=True)
                 return []
@@ -663,6 +662,9 @@ class Open3EClient:
                     sub=sub,
                     readecu=read_ecu
                 )
+            except BusGuardBlocked as exc:
+                self.logger.warning(f"DID {did} nicht geschrieben: {exc}")
+                return False
             except Exception as exc:
                 self.logger.error(f"Fehler beim Schreiben auf DID {did}: {exc}", exc_info=True)
                 return False

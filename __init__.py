@@ -115,6 +115,9 @@ class Viessmann3E(SmartPlugin):
         self._scan_attempts: int = 0
         self._initial_item_read_done: bool = False
         self._poll_lock = threading.Lock()
+        # Bus-Wächter: Sperre nur einmal melden; unterbrochene Leseaufträge nachholen
+        self._bus_hold_logged: bool = False
+        self._deferred_reads: Dict[int, set] = {}
         self._lifecycle_lock = threading.Lock()
         self._install_lock = threading.Lock()
 
@@ -612,14 +615,27 @@ class Viessmann3E(SmartPlugin):
             return
 
         try:
+            # vor build_read_plan(): sonst gälten nicht gelesene DIDs als gelesen
+            hold = next(filter(None, (entry["client"].bus_hold() for entry in self.clients.values())), None)
+            if hold:
+                self._log_bus_hold(hold)
+                return
+            if self._bus_hold_logged:
+                self._bus_hold_logged = False
+                self.logger.info("Bus wieder frei, Abfrage wird fortgesetzt.")
+
             todo = self.build_read_plan()
+            for dev_addr, dids in self._deferred_reads.items():
+                todo[dev_addr] = list(dids.union(todo.get(dev_addr, ())))
+            self._deferred_reads = {}
             if not todo:
                 self.logger.debug("Keine Items zum Lesen fällig.")
                 return
 
             self.logger.debug(f"Poll data for {sum(len(d) for d in todo.values())} DIDs from {len(todo)} devices")
 
-            for dev_addr, dids in todo.items():
+            pending = list(todo.items())
+            for index, (dev_addr, dids) in enumerate(pending):
                 client_entry = self.clients.get(dev_addr)
                 if client_entry is None:
                     addr_str = hex(dev_addr) if isinstance(dev_addr, int) else dev_addr
@@ -628,7 +644,11 @@ class Viessmann3E(SmartPlugin):
 
                 self.logger.debug(f"Lese fuer {client_entry['name']} ({len(dids)} DIDs)...")
                 try:
-                    client_entry["client"].read_dids(dids)
+                    if not client_entry["client"].read_dids(dids):
+                        # alle Geräte hängen am selben Bus: Rest nach der Sperre nachholen
+                        self._deferred_reads = {addr: set(rest) for addr, rest in pending[index:]}
+                        self._log_bus_hold(client_entry["client"].bus_hold())
+                        break
                 except Exception as exc:
                     # ein defektes Gerät darf die übrigen nicht blockieren
                     self.logger.error(f"Fehler beim Lesen von '{client_entry['name']}': {exc}")
@@ -636,6 +656,12 @@ class Viessmann3E(SmartPlugin):
             self._poll_lock.release()
             # ausstehende DID-Log-Snapshots getaktet sichern
             self.did_log_writer.flush()
+
+    def _log_bus_hold(self, hold: Optional[str]) -> None:
+        """Meldet eine Sperre des Bus-Wächters einmal je Sperrphase."""
+        if not self._bus_hold_logged:
+            self._bus_hold_logged = True
+            self.logger.warning(f"Abfrage pausiert, ein anderes Gerät programmiert am CAN-Bus: {hold}")
 
     def setup_scheduler(self) -> None:
         """Erstellt oder aktualisiert den SHNG-Scheduler für die Abfrageintervalle.
@@ -1314,7 +1340,7 @@ class Viessmann3E(SmartPlugin):
         """Liefert den open3e-Installationsstatus für das Webinterface.
 
         Args:
-            check_remote: True fragt die verfügbare Version live bei GitHub ab
+            check_remote: True ermittelt die vorgesehene Version neu
                 (Netzwerkzugriff, blockierend) und aktualisiert den Cache.
                 False nutzt den vom Update-Check gepflegten Cache.
 
@@ -1387,7 +1413,7 @@ class Viessmann3E(SmartPlugin):
         """Aktualisiert open3e, lädt es neu, startet das Plugin neu und scannt die Geräte.
 
         Lässt sich nur anstoßen, wenn tatsächlich eine neuere open3e-Version
-        auf GitHub verfügbar ist. Läuft komplett im Hintergrund-Thread; der
+        vorgesehen ist (``OPEN3E_VERSION``). Läuft komplett im Hintergrund-Thread; der
         Aufrufer (WebIF) erhält sofort eine Statusmeldung.
 
         Ablauf:

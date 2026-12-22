@@ -260,7 +260,10 @@ open3e-Client (``client.py``), open3e-Bibliothek und Scanner angezeigt.
 open3e aktualisieren
 --------------------
 
-Ist auf GitHub eine neuere open3e-Version verfügbar als installiert, erscheint
+Das Plugin ist auf ein festes open3e-Release ausgelegt (``OPEN3E_VERSION`` in
+``client.py``, derzeit 0.9.0). Installiert und aktualisiert wird genau dieses,
+neuere Releases werden nicht automatisch gemeldet. Ist eine ältere Version
+installiert, erscheint
 im Webinterface der Button **open3e aktualisieren & scannen**. Er führt
 nacheinander aus:
 
@@ -271,6 +274,18 @@ nacheinander aus:
 
 Schlägt der Reload fehl, wird ein Neustart von SmartHomeNG empfohlen, damit
 die neue Version vollständig aktiv wird.
+
+Bus-Wächter
+-----------
+
+Ab open3e 0.8.0 sendet die Bibliothek nichts, solange ein anderes Gerät am
+CAN-Bus programmiert (Sitzungswechsel, Reset, Firmware-Download), und noch bis
+zu 10 Minuten danach. Das Plugin pausiert dann die Abfrage, meldet dies einmal
+als Warnung und holt die unterbrochenen Lesezugriffe anschließend nach.
+Schreibzugriffe während der Sperre werden verworfen und protokolliert.
+
+Der Gerätescan des Plugins nutzt den Wächter nicht. Während einer Inbetriebnahme
+oder eines Firmware-Updates sollte kein Scan gestartet werden.
 
 Plugin-Funktionen
 -----------------

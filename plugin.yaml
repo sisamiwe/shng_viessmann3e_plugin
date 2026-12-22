@@ -55,8 +55,8 @@ parameters:
         type: bool
         default: true
         description:
-            de: 'Prüft einmal täglich, ob eine neue open3e-Version verfügbar ist'
-            en: 'Checks once a day whether a new open3e version is available'
+            de: 'Prüft einmal täglich, ob die installierte open3e-Version älter als die vom Plugin vorgesehene ist'
+            en: 'Checks once a day whether the installed open3e version is older than the one the plugin expects'
 
     enable_energy_totals:
         type: bool
