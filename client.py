@@ -217,6 +217,22 @@ def update_open3e_blocking() -> Tuple[bool, str]:
     return _run_pip_install(OPEN3E_PIP_SPEC, upgrade=True)
 
 
+def stop_bus_guard(channel: str) -> None:
+    """Beendet den Überwachungs-Thread des Bus-Wächters für eine CAN-Schnittstelle.
+
+    open3e startet ihn beim ersten Verbinden, beendet ihn aber nie und bietet dafür
+    keine öffentliche Funktion. Der Eintrag wird entfernt, damit die nächste
+    Verbindung einen neuen Wächter startet.
+    """
+    try:
+        from open3e import Open3EbusGuard
+    except ImportError:  # open3e fehlt oder ist älter als 0.8.0
+        return
+    guard = getattr(Open3EbusGuard, "_guards", {}).pop(channel, None)
+    if guard is not None:
+        guard.stop()
+
+
 # Reihenfolge: Abhängigkeiten vor Open3Eclass neu laden.
 _OPEN3E_SUBMODULES = (
     "Open3Ecodecs",

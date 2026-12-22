@@ -178,6 +178,22 @@ class TestBusGuard(unittest.TestCase):
         self.client.logger.error.assert_not_called()
 
 
+class TestStopBusGuard(unittest.TestCase):
+    """Beim Stoppen bleibt kein Thread des Bus-Waechters zurueck."""
+
+    def test_guard_of_the_channel_is_stopped_and_forgotten(self):
+        guard = mock.Mock()
+        module = types.ModuleType('open3e.Open3EbusGuard')
+        module._guards = {'can0': guard}
+        package = types.ModuleType('open3e')
+        package.Open3EbusGuard = module
+        with mock.patch.dict(sys.modules, {'open3e': package, 'open3e.Open3EbusGuard': module}):
+            client.stop_bus_guard('can0')
+            client.stop_bus_guard('can0')
+        guard.stop.assert_called_once_with()
+        self.assertEqual(module._guards, {})
+
+
 class TestOpen3eVersion(unittest.TestCase):
     """Installiert wird genau das vorgesehene Release."""
 

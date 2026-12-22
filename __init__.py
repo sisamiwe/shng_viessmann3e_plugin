@@ -50,6 +50,7 @@ from .client import (
     open3e_available_version,
     open3e_update_available,
     open3e_restart_required,
+    stop_bus_guard,
 )
 from .scanner import Open3EScanner
 from .did_log_writer import DidLogWriter
@@ -239,6 +240,7 @@ class Viessmann3E(SmartPlugin):
                 self._pause_item(True, self.get_fullname())
 
             self.disconnect_from_devices()
+            stop_bus_guard(self.canport)
             self.did_log_writer.flush()
             if self.energy_totalizer is not None:
                 self.energy_totalizer.flush()
