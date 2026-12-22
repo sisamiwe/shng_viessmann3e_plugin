@@ -625,7 +625,7 @@ class Viessmann3E(SmartPlugin):
         # Lock ZUERST holen: build_read_plan() verbraucht Zustand (nexttime,
         # Initial-Flag). Ein verworfener Plan würde sonst DIDs überspringen.
         if not self._poll_lock.acquire(blocking=False):
-            self.logger.warning('Triggered cyclic command read, but previous cyclic run is still active.')
+            self.logger.info('Triggered cyclic command read, but previous cyclic run is still active.')
             return
 
         try:
