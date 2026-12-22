@@ -83,7 +83,6 @@ PREV_FIELD = "PastYear"
 
 # Feldnamen in den Jahres-Matrizen.
 MATRIX_CUR_FIELD = "CurrentYear"
-MATRIX_PREV_FIELD = "LastYear"
 
 # Verbrauchte Energie: Einzelarten und der daraus gebildete Summenwert "total_in".
 CONSUMPTION_ARTS: Tuple[str, ...] = ("heating_in", "dhw_in", "cooling_in")
@@ -92,10 +91,6 @@ GENERATED_HEAT_ARTS: Tuple[str, ...] = ("heating_out", "dhw_out", "cooling_out")
 
 # Alle Zustandsarten (Verbrauch + Erzeugung).
 ARTS: Tuple[str, ...] = CONSUMPTION_ARTS + GENERATED_HEAT_ARTS
-
-# Summenwerte, die zusaetzlich zu den Einzelarten berechnet werden.
-TOTAL_ARTS: Tuple[str, ...] = CONSUMPTION_ARTS
-OUT_TOTAL_ARTS: Tuple[str, ...] = GENERATED_HEAT_ARTS
 
 STATE_VERSION = 1
 
@@ -183,8 +178,6 @@ class EnergyTotalizer:
     ) -> None:
         self.config_data_path = Path(config_data_path)
         self.logger = logger or _module_logger
-        # Vorjahr beim Erstlauf immer in die Basis uebernehmen (feste Regel).
-        self.seed_prev_year = True
         self.crosscheck = crosscheck
         self.save_min_interval = save_min_interval
 
@@ -244,8 +237,7 @@ class EnergyTotalizer:
 
         if self.crosscheck and did_id in YEAR_MATRIX_DIDS:
             art = YEAR_MATRIX_DIDS[did_id]
-            cur = _sum_numeric(self._matrix_node(value, MATRIX_CUR_FIELD))
-            prev = _sum_numeric(self._matrix_node(value, MATRIX_PREV_FIELD))
+            cur = _sum_numeric(value.get(MATRIX_CUR_FIELD)) if isinstance(value, dict) else None
             if cur is not None:
                 self._crosscheck(ecu, art, cur)
             return None
@@ -270,7 +262,7 @@ class EnergyTotalizer:
         if st is None:
             # Erstlauf fuer diese ECU/Art.
             st = {
-                "baseline": prev if self.seed_prev_year else 0.0,
+                "baseline": prev,
                 "year": year_now,
                 "last": 0.0,
             }
@@ -297,12 +289,11 @@ class EnergyTotalizer:
         # year_now == st.year: idempotent, kein Fold.
         # year_now <  st.year: Uhr-Anomalie -> bewusst kein Fold.
 
-        total = max(st["baseline"] + cur, st.get("last", 0.0))
-        if abs(total - st.get("last", 0.0)) > 0.05:
-            st["last"] = total
+        total = max(st["baseline"] + cur, st["last"])
+        changed = total - st["last"] > 0.05
+        st["last"] = total
+        if changed:
             self._mark_dirty()
-        else:
-            st["last"] = total
         self._totals[(ecu, art)] = total
 
     def _snapshot(self, ecu: int) -> Dict[str, float]:
@@ -314,30 +305,11 @@ class EnergyTotalizer:
         Noch unbekannte Arten werden uebersprungen.
         """
         result: Dict[str, float] = {}
-        combined = 0.0
-        known = False
-        for art in TOTAL_ARTS:
-            total = self._totals.get((ecu, art))
-            if total is None:
-                continue
-            result[art] = total
-            combined += total
-            known = True
-        if known:
-            result["total_in"] = combined
-
-        out_combined = 0.0
-        out_known = False
-        for art in OUT_TOTAL_ARTS:
-            total = self._totals.get((ecu, art))
-            if total is None:
-                continue
-            result[art] = total
-            out_combined += total
-            out_known = True
-        if out_known:
-            result["total_out"] = out_combined
-
+        for sum_key, arts in (("total_in", CONSUMPTION_ARTS), ("total_out", GENERATED_HEAT_ARTS)):
+            known = {art: self._totals[(ecu, art)] for art in arts if (ecu, art) in self._totals}
+            if known:
+                result.update(known)
+                result[sum_key] = sum(known.values())
         return result
 
     def _crosscheck(self, ecu: int, art: str, matrix_cur: float) -> None:
@@ -354,10 +326,6 @@ class EnergyTotalizer:
                 "Jahresmatrix=%.1f kWh weichen ab.",
                 art, ecu, agg_year_part, matrix_cur,
             )
-
-    @staticmethod
-    def _matrix_node(value: Any, name: str) -> Any:
-        return value.get(name) if isinstance(value, dict) else None
 
     # ------------------------------------------------------------------ #
     # Persistenz
