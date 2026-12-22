@@ -14,6 +14,7 @@ from typing import Any, Callable, Dict, List, Optional, Tuple
 # WORKAROUND: Blockade von SmartHomeNG durch udsoncan.setup_logging verhindern
 try:
     import udsoncan
+
     udsoncan.setup_logging = lambda *args, **kwargs: None
 except ImportError:
     pass
@@ -23,13 +24,13 @@ except ImportError:
 # OPEN3E: INSTALLATION, VERSIONSPRÜFUNG, UPDATE (modulweite Helfer)
 # =============================================================================
 
-OPEN3E_PACKAGE = "open3e"
+OPEN3E_PACKAGE = 'open3e'
 # Festes Release: neue open3e-Versionen ändern Datenpunkte, daher bewusst anheben.
-OPEN3E_VERSION = "0.9.0"
-OPEN3E_PIP_SPEC = f"git+https://github.com/open3e/open3e.git@v{OPEN3E_VERSION}"
-PIP_TIMEOUT = 300   # Sekunden
+OPEN3E_VERSION = '0.9.0'
+OPEN3E_PIP_SPEC = f'git+https://github.com/open3e/open3e.git@v{OPEN3E_VERSION}'
+PIP_TIMEOUT = 300  # Sekunden
 
-_module_logger = logging.getLogger("client")
+_module_logger = logging.getLogger('client')
 _pip_lock = threading.Lock()  # nie zwei pip-Läufe gleichzeitig
 
 # Lokale Datentyp-Erweiterungen (Runtime-Overlay in O3Eclass.dataIdentifiers).
@@ -41,12 +42,14 @@ except ImportError:
     try:
         from custom_dids import apply_custom_dids
     except ImportError:  # Plugin-Datei fehlt/beschädigt -> ohne lokale Erweiterungen weiterarbeiten
+
         def apply_custom_dids(o3e) -> int:
             return 0
 
+
 HAS_OPEN3E = False
 O3Eclass = None
-LOADED_VERSION = "unknown"
+LOADED_VERSION = 'unknown'
 
 
 class BusGuardBlocked(Exception):
@@ -70,35 +73,35 @@ def _run_pip_install(spec: str, upgrade: bool = False, timeout: int = PIP_TIMEOU
     Returns:
         Tuple (ok, message). Bei Erfolg die pip-Ausgabe, sonst die Fehlermeldung.
     """
-    if spec.startswith("git+") and shutil.which("git") is None:
+    if spec.startswith('git+') and shutil.which('git') is None:
         return False, "git ist nicht installiert (für 'git+https://...' erforderlich)."
 
-    cmd = [sys.executable, "-m", "pip", "install", "--disable-pip-version-check", "--no-input"]
+    cmd = [sys.executable, '-m', 'pip', 'install', '--disable-pip-version-check', '--no-input']
     if upgrade:
-        cmd.append("--upgrade")
+        cmd.append('--upgrade')
     cmd.append(spec)
 
     # Verhindert, dass git/pip auf eine interaktive Eingabe warten
-    env = dict(os.environ, GIT_TERMINAL_PROMPT="0", PIP_NO_INPUT="1")
+    env = dict(os.environ, GIT_TERMINAL_PROMPT='0', PIP_NO_INPUT='1')
 
     with _pip_lock:
         try:
             proc = subprocess.run(cmd, capture_output=True, text=True, timeout=timeout, env=env)
         except subprocess.TimeoutExpired:
-            return False, f"pip-Timeout nach {timeout}s"
+            return False, f'pip-Timeout nach {timeout}s'
         except OSError as exc:
-            return False, f"pip konnte nicht gestartet werden: {exc}"
+            return False, f'pip konnte nicht gestartet werden: {exc}'
 
     if proc.returncode != 0:
-        output = (proc.stderr or proc.stdout or "").strip()
-        tail = "\n".join(output.splitlines()[-15:])
-        hint = ""
-        if "externally-managed-environment" in output:
-            hint = "\nHinweis: System-Python ohne venv. Bitte in einer virtuellen Umgebung installieren."
-        return False, f"pip Exit-Code {proc.returncode}:\n{tail}{hint}"
+        output = (proc.stderr or proc.stdout or '').strip()
+        tail = '\n'.join(output.splitlines()[-15:])
+        hint = ''
+        if 'externally-managed-environment' in output:
+            hint = '\nHinweis: System-Python ohne venv. Bitte in einer virtuellen Umgebung installieren.'
+        return False, f'pip Exit-Code {proc.returncode}:\n{tail}{hint}'
 
     importlib.invalidate_caches()  # frisch installiertes Paket ohne Neustart auffindbar machen
-    return True, (proc.stdout or "").strip()
+    return True, (proc.stdout or '').strip()
 
 
 def _installed_version() -> str:
@@ -106,7 +109,7 @@ def _installed_version() -> str:
     try:
         return importlib.metadata.version(OPEN3E_PACKAGE)
     except importlib.metadata.PackageNotFoundError:
-        return "unknown"
+        return 'unknown'
 
 
 def _try_import_open3e() -> bool:
@@ -130,10 +133,12 @@ def _try_import_open3e() -> bool:
 
     # Auch nach einer Nachinstallation noetig: O3Eclass ruft udsoncan.setup_logging auf
     import udsoncan
+
     udsoncan.setup_logging = lambda *args, **kwargs: None
 
     try:
         from open3e.Open3EbusGuard import BusGuardBlocked as guard_error
+
         BusGuardBlocked = guard_error
     except ImportError:
         pass
@@ -162,17 +167,17 @@ def _load_open3e(auto_install: bool = True) -> bool:
     if not auto_install:
         return False
 
-    _module_logger.warning("Open3E nicht gefunden. Versuche automatische Installation von GitHub...")
+    _module_logger.warning('Open3E nicht gefunden. Versuche automatische Installation von GitHub...')
     ok, msg = _run_pip_install(OPEN3E_PIP_SPEC)
     if not ok:
-        _module_logger.error("Automatische Installation von Open3E fehlgeschlagen: %s", msg)
+        _module_logger.error('Automatische Installation von Open3E fehlgeschlagen: %s', msg)
         return False
 
     if not _try_import_open3e():
-        _module_logger.error("Open3E installiert, Import aber fehlgeschlagen.")
+        _module_logger.error('Open3E installiert, Import aber fehlgeschlagen.')
         return False
 
-    _module_logger.info("Open3E erfolgreich automatisch installiert und geladen.")
+    _module_logger.info('Open3E erfolgreich automatisch installiert und geladen.')
     return True
 
 
@@ -202,14 +207,14 @@ def open3e_update_available(installed: Optional[str] = None, available: Optional
         installed = _installed_version()
     if available is None:
         available = open3e_available_version()
-    if "unknown" in (installed, available):
+    if 'unknown' in (installed, available):
         return False
     return _is_newer(available, installed)
 
 
 def open3e_restart_required() -> bool:
     """True, wenn die Platten-Version von der im Speicher geladenen abweicht."""
-    return LOADED_VERSION not in ("unknown", None) and _installed_version() != LOADED_VERSION
+    return LOADED_VERSION not in ('unknown', None) and _installed_version() != LOADED_VERSION
 
 
 def update_open3e_blocking() -> Tuple[bool, str]:
@@ -228,19 +233,13 @@ def stop_bus_guard(channel: str) -> None:
         from open3e import Open3EbusGuard
     except ImportError:  # open3e fehlt oder ist älter als 0.8.0
         return
-    guard = getattr(Open3EbusGuard, "_guards", {}).pop(channel, None)
+    guard = getattr(Open3EbusGuard, '_guards', {}).pop(channel, None)
     if guard is not None:
         guard.stop()
 
 
 # Reihenfolge: Abhängigkeiten vor Open3Eclass neu laden.
-_OPEN3E_SUBMODULES = (
-    "Open3Ecodecs",
-    "Open3Edatapoints",
-    "Open3Evariants",
-    "Open3Eenums",
-    "Open3Eclass",
-)
+_OPEN3E_SUBMODULES = ('Open3Ecodecs', 'Open3Edatapoints', 'Open3Evariants', 'Open3Eenums', 'Open3Eclass')
 
 
 def reload_open3e() -> Tuple[bool, str]:
@@ -258,21 +257,22 @@ def reload_open3e() -> Tuple[bool, str]:
 
     if not HAS_OPEN3E:
         ok = _try_import_open3e()
-        return ok, ("open3e importiert" if ok else "open3e nicht importierbar")
+        return ok, ('open3e importiert' if ok else 'open3e nicht importierbar')
 
     try:
         import importlib
+
         for sub in _OPEN3E_SUBMODULES:
             try:
-                importlib.reload(importlib.import_module(f"{OPEN3E_PACKAGE}.{sub}"))
+                importlib.reload(importlib.import_module(f'{OPEN3E_PACKAGE}.{sub}'))
             except (ImportError, ModuleNotFoundError):
                 continue
-        module = importlib.import_module(f"{OPEN3E_PACKAGE}.Open3Eclass")
+        module = importlib.import_module(f'{OPEN3E_PACKAGE}.Open3Eclass')
         O3Eclass = module.O3Eclass
         LOADED_VERSION = _installed_version()
-        return True, f"open3e im Prozess neu geladen ({LOADED_VERSION})"
+        return True, f'open3e im Prozess neu geladen ({LOADED_VERSION})'
     except Exception as exc:  # noqa: BLE001 - bewusst breit für Reload-Fehler
-        return False, f"open3e-Reload fehlgeschlagen, SmartHomeNG-Neustart nötig: {exc}"
+        return False, f'open3e-Reload fehlgeschlagen, SmartHomeNG-Neustart nötig: {exc}'
 
 
 # Import-Nebeneffekt: rein lesender Import-Versuch, KEIN pip / Netzwerk.
@@ -281,8 +281,8 @@ _try_import_open3e()
 
 
 def _release_tuple(text: str) -> Tuple[int, ...]:
-    m = re.match(r"\d+(?:\.\d+)*", text)
-    return tuple(int(x) for x in m.group().split(".")) if m else ()
+    m = re.match(r'\d+(?:\.\d+)*', text)
+    return tuple(int(x) for x in m.group().split('.')) if m else ()
 
 
 def _is_newer(available: str, installed: str) -> bool:
@@ -293,6 +293,7 @@ def _is_newer(available: str, installed: str) -> bool:
     """
     try:
         from packaging.version import Version
+
         return Version(installed) < Version(available)
     except ImportError:
         return _release_tuple(available) > _release_tuple(installed)
@@ -315,10 +316,10 @@ class Open3EClient:
 
     def __init__(
         self,
-        bus: str = "can0",
+        bus: str = 'can0',
         devtype: Optional[str] = None,
         e3_address: int = 0x680,
-        logger: Optional[logging.Logger] = None
+        logger: Optional[logging.Logger] = None,
     ) -> None:
         """Initialisiert den Open3E-Client.
 
@@ -331,11 +332,13 @@ class Open3EClient:
         self.bus_name: str = bus
         self.devtype: Optional[str] = devtype
         self.e3_address: int = e3_address
-        self.logger: logging.Logger = logger or logging.getLogger("client")
+        self.logger: logging.Logger = logger or logging.getLogger('client')
 
         self.logger.debug(
             "Initialisiere Client für Bus='%s', devtype='%s', E3-Adresse=%s",
-            self.bus_name, self.devtype, hex(self.e3_address)
+            self.bus_name,
+            self.devtype,
+            hex(self.e3_address),
         )
 
         self.o3e: Optional[O3Eclass] = None
@@ -368,13 +371,11 @@ class Open3EClient:
         """
         if not _try_import_open3e():
             raise RuntimeError(
-                "open3e ist nicht installiert oder nicht ladbar "
-                "(Installation über das Plugin-Webinterface auslösen)."
+                'open3e ist nicht installiert oder nicht ladbar (Installation über das Plugin-Webinterface auslösen).'
             )
 
         self.logger.debug(
-            f"Starte O3Eclass für Bus='{self.bus_name}', "
-            f"devtype='{self.devtype}', E3-Adresse={hex(self.e3_address)}"
+            f"Starte O3Eclass für Bus='{self.bus_name}', devtype='{self.devtype}', E3-Adresse={hex(self.e3_address)}"
         )
         with self._conn_lock:
             try:
@@ -403,12 +404,12 @@ class Open3EClient:
             try:
                 self.o3e.close()
             except Exception as exc:
-                self.logger.warning(f"Fehler beim Schließen der Verbindung: {exc}")
+                self.logger.warning(f'Fehler beim Schließen der Verbindung: {exc}')
 
             self.o3e = None
             self._cached_list_dids = None
 
-        self.logger.debug("Verbindung getrennt.")
+        self.logger.debug('Verbindung getrennt.')
 
     # =========================================================================
     # CALLBACK-VERWALTUNG & EVENT-DISPATCHING
@@ -449,10 +450,7 @@ class Open3EClient:
             try:
                 cb(did_id, did_name, value)
             except Exception as exc:
-                self.logger.error(
-                    f"Fehler im Callback für DID {did_id} ({did_name}): {exc}",
-                    exc_info=True
-                )
+                self.logger.error(f'Fehler im Callback für DID {did_id} ({did_name}): {exc}', exc_info=True)
 
     def _process_read_result(self, result: Any) -> Optional[Any]:
         """Verarbeitet ein O3Eclass-Leseergebnis und emittiert Callbacks.
@@ -466,15 +464,15 @@ class Open3EClient:
         if isinstance(result, tuple) and len(result) == 3:
             val, idstr, idid = result
 
-            if isinstance(idstr, str) and idstr.startswith("ERR/"):
-                self.logger.error(f"Fehler bei DID {idid}: {val}")
+            if isinstance(idstr, str) and idstr.startswith('ERR/'):
+                self.logger.error(f'Fehler bei DID {idid}: {val}')
                 return None
 
-            self.data[idid] = {"value": val, "idstr": idstr}
+            self.data[idid] = {'value': val, 'idstr': idstr}
             self._emit(idid, idstr, val)
             return val
 
-        self.logger.error(f"Unerwartetes Rückgabeformat: {result}")
+        self.logger.error(f'Unerwartetes Rückgabeformat: {result}')
         return None
 
     # =========================================================================
@@ -490,8 +488,17 @@ class Open3EClient:
             return str(result)
 
     _DECODE_MARKERS = (
-        'codec', 'decode', 'unicode', 'utf-8', 'utf8', 'utf-16', 'utf-32',
-        'start byte', 'surrogate', 'unexpected end', 'can\'t decode',
+        'codec',
+        'decode',
+        'unicode',
+        'utf-8',
+        'utf8',
+        'utf-16',
+        'utf-32',
+        'start byte',
+        'surrogate',
+        'unexpected end',
+        "can't decode",
     )
 
     @classmethod
@@ -503,7 +510,7 @@ class Open3EClient:
         """
         if isinstance(result, (tuple, list)) and len(result) >= 2:
             val, idstr = result[0], result[1]
-            if isinstance(idstr, str) and idstr.startswith("ERR/"):
+            if isinstance(idstr, str) and idstr.startswith('ERR/'):
                 low = str(val).lower()
                 return any(marker in low for marker in cls._DECODE_MARKERS)
         return False
@@ -513,18 +520,18 @@ class Open3EClient:
         try:
             raw_val, idstr = self.read_did_raw(did, binary=False)
         except BusGuardBlocked as exc:
-            self.logger.info(f"DID {did} nicht gelesen: {exc}")
+            self.logger.info(f'DID {did} nicht gelesen: {exc}')
             return None
         except Exception as exc:
-            self.logger.error(f"DID {did}: Rohlesen als Fallback fehlgeschlagen: {exc}")
+            self.logger.error(f'DID {did}: Rohlesen als Fallback fehlgeschlagen: {exc}')
             return None
-        self.data[did] = {"value": raw_val, "idstr": idstr}
+        self.data[did] = {'value': raw_val, 'idstr': idstr}
         self._emit(did, idstr, raw_val)
         return raw_val
 
     def bus_hold(self) -> Optional[str]:
         """Meldungstext, solange der Bus-Wächter von open3e das Senden sperrt, sonst None."""
-        guard = getattr(self.o3e, "guard", None)
+        guard = getattr(self.o3e, 'guard', None)
         if guard is None or not guard.blocked():
             return None
         return str(BusGuardBlocked(guard.status()))
@@ -544,24 +551,24 @@ class Open3EClient:
         with self._conn_lock:
             o3e = self.o3e
             if o3e is None:
-                raise RuntimeError("Client ist nicht verbunden. Bitte erst connect() aufrufen.")
+                raise RuntimeError('Client ist nicht verbunden. Bitte erst connect() aufrufen.')
 
             try:
                 result = o3e.readByDid(did, raw=False)
             except BusGuardBlocked as exc:
-                self.logger.info(f"DID {did} nicht gelesen: {exc}")
+                self.logger.info(f'DID {did} nicht gelesen: {exc}')
                 return None
             except Exception as exc:
-                self.logger.error(f"Fehler beim Lesen von DID {did}: {exc}", exc_info=True)
+                self.logger.error(f'Fehler beim Lesen von DID {did}: {exc}', exc_info=True)
                 return None
 
         if self._is_decode_error(result):
             self.logger.warning(
-                f"DID {did}: Dekodierung fehlgeschlagen ({self._err_text(result)}); lese Rohwert als Fallback."
+                f'DID {did}: Dekodierung fehlgeschlagen ({self._err_text(result)}); lese Rohwert als Fallback.'
             )
             return self._read_and_emit_raw(did)
 
-        self.logger.debug(f"Lese DID {did}: Ergebnis = {result}")
+        self.logger.debug(f'Lese DID {did}: Ergebnis = {result}')
         return self._process_read_result(result)
 
     def read_dids(self, dids: List[int]) -> bool:
@@ -588,37 +595,37 @@ class Open3EClient:
         with self._conn_lock:
             o3e = self.o3e
             if o3e is None:
-                raise RuntimeError("Client ist nicht verbunden. Bitte erst connect() aufrufen.")
+                raise RuntimeError('Client ist nicht verbunden. Bitte erst connect() aufrufen.')
 
             try:
                 data_list = o3e.readAll(raw=False) or []
             except BusGuardBlocked as exc:
-                self.logger.warning(f"Lesen aller DIDs abgebrochen: {exc}")
+                self.logger.warning(f'Lesen aller DIDs abgebrochen: {exc}')
                 return []
             except Exception as exc:
-                self.logger.error(f"Fehler beim Lesen aller DIDs: {exc}", exc_info=True)
+                self.logger.error(f'Fehler beim Lesen aller DIDs: {exc}', exc_info=True)
                 return []
 
-        self.logger.debug("Lese alle DIDs: %d Eintraege", len(data_list))
+        self.logger.debug('Lese alle DIDs: %d Eintraege', len(data_list))
 
         for item in data_list:
             if isinstance(item, (tuple, list)) and len(item) >= 3:
                 did, value, idstr = item[:3]
-                if isinstance(idstr, str) and idstr.startswith("ERR/"):
+                if isinstance(idstr, str) and idstr.startswith('ERR/'):
                     # Decode-Fehler -> Rohwert nachziehen; sonstiger ERR -> überspringen.
                     probe = (value, idstr, did)
                     if self._is_decode_error(probe):
                         self.logger.warning(
-                            f"DID {did}: Dekodierung fehlgeschlagen ({value}); lese Rohwert als Fallback."
+                            f'DID {did}: Dekodierung fehlgeschlagen ({value}); lese Rohwert als Fallback.'
                         )
                         self._read_and_emit_raw(did)
                     else:
-                        self.logger.error(f"Fehler bei DID {did}: {value}")
+                        self.logger.error(f'Fehler bei DID {did}: {value}')
                     continue
-                self.data[did] = {"value": value, "idstr": idstr}
+                self.data[did] = {'value': value, 'idstr': idstr}
                 self._emit(did, idstr, value)
             else:
-                self.logger.warning("Unerwartetes DID-Format in readAll: %r", item)
+                self.logger.warning('Unerwartetes DID-Format in readAll: %r', item)
         return data_list
 
     def read_did_raw(self, did: int, binary: bool = False) -> Tuple[Any, str]:
@@ -639,7 +646,7 @@ class Open3EClient:
         with self._conn_lock:
             o3e = self.o3e
             if o3e is None:
-                raise RuntimeError("Client ist nicht verbunden. Bitte erst connect() aufrufen.")
+                raise RuntimeError('Client ist nicht verbunden. Bitte erst connect() aufrufen.')
             return o3e.readPure(did, binary=binary)
 
     def write_did(
@@ -649,7 +656,7 @@ class Open3EClient:
         raw: bool = False,
         use_service_77: bool = False,
         sub: Optional[Any] = None,
-        read_ecu: Optional[Any] = None
+        read_ecu: Optional[Any] = None,
     ) -> bool:
         """Schreibt einen Wert auf ein DID per UDS.
 
@@ -667,29 +674,24 @@ class Open3EClient:
         with self._conn_lock:
             o3e = self.o3e
             if o3e is None:
-                raise RuntimeError("Client ist nicht verbunden. Bitte erst connect() aufrufen.")
+                raise RuntimeError('Client ist nicht verbunden. Bitte erst connect() aufrufen.')
 
             try:
                 success, code = o3e.writeByDid(
-                    did=did,
-                    val=value,
-                    raw=raw,
-                    useService77=use_service_77,
-                    sub=sub,
-                    readecu=read_ecu
+                    did=did, val=value, raw=raw, useService77=use_service_77, sub=sub, readecu=read_ecu
                 )
             except BusGuardBlocked as exc:
-                self.logger.warning(f"DID {did} nicht geschrieben: {exc}")
+                self.logger.warning(f'DID {did} nicht geschrieben: {exc}')
                 return False
             except Exception as exc:
-                self.logger.error(f"Fehler beim Schreiben auf DID {did}: {exc}", exc_info=True)
+                self.logger.error(f'Fehler beim Schreiben auf DID {did}: {exc}', exc_info=True)
                 return False
 
-        if isinstance(code, str) and code.startswith("ERR/"):
-            self.logger.error(f"Schreibfehler auf DID {did}: {success} ({code})")
+        if isinstance(code, str) and code.startswith('ERR/'):
+            self.logger.error(f'Schreibfehler auf DID {did}: {success} ({code})')
             return False
 
-        self.logger.info(f"Schreiben erfolgreich auf DID {did}: {value}")
+        self.logger.info(f'Schreiben erfolgreich auf DID {did}: {value}')
         return True
 
     # =========================================================================
@@ -740,7 +742,7 @@ class Open3EClient:
         """
         dids = self._get_data_identifiers()
         codec = dids.get(did) if dids else None
-        get_info = getattr(codec, "getCodecInfo", None) if codec else None
+        get_info = getattr(codec, 'getCodecInfo', None) if codec else None
         return get_info() if callable(get_info) else None
 
     def describe_by_name(self, name: str) -> Optional[Dict[str, Any]]:
@@ -776,7 +778,7 @@ class Open3EClient:
 
             result: Dict[int, Dict[str, Any]] = {}
             for did, codec in sorted(dids.items()):
-                get_info = getattr(codec, "getCodecInfo", None)
+                get_info = getattr(codec, 'getCodecInfo', None)
                 if callable(get_info):
                     info = get_info()  # nur einmal aufrufen
                     if info:

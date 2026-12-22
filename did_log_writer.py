@@ -20,23 +20,19 @@ class DidLogWriter:
 
     # Mapping: (Aktuell-DID, Historie-DID, Kategoriename)
     DID_PAIRS: Tuple[Tuple[int, int, str], ...] = (
-        (257, 258, "Status"),
-        (259, 260, "Info"),
-        (261, 262, "Service"),
-        (263, 264, "Warning"),
-        (265, 266, "Error"),
+        (257, 258, 'Status'),
+        (259, 260, 'Info'),
+        (261, 262, 'Service'),
+        (263, 264, 'Warning'),
+        (265, 266, 'Error'),
     )
 
-    ACTIVE_DID_TO_CATEGORY: Dict[int, str] = {
-        active_did: category for active_did, _, category in DID_PAIRS
-    }
-    HISTORY_DID_TO_CATEGORY: Dict[int, str] = {
-        history_did: category for _, history_did, category in DID_PAIRS
-    }
+    ACTIVE_DID_TO_CATEGORY: Dict[int, str] = {active_did: category for active_did, _, category in DID_PAIRS}
+    HISTORY_DID_TO_CATEGORY: Dict[int, str] = {history_did: category for _, history_did, category in DID_PAIRS}
     SUPPORTED_DIDS: set[int] = set(ACTIVE_DID_TO_CATEGORY) | set(HISTORY_DID_TO_CATEGORY)
 
-    DETAIL_KEYS: Tuple[str, ...] = ("State", "Status", "Error", "Info", "Service", "Warning", "Fault")
-    META_KEYS: Tuple[str, ...] = ("DateTime", "Unknown", "Level", "Category", "Active", "ECU")
+    DETAIL_KEYS: Tuple[str, ...] = ('State', 'Status', 'Error', 'Info', 'Service', 'Warning', 'Fault')
+    META_KEYS: Tuple[str, ...] = ('DateTime', 'Unknown', 'Level', 'Category', 'Active', 'ECU')
 
     # Mindestabstand zwischen Snapshot-Schreibvorgängen (Sekunden), um
     # Schreib-Amplifikation bei schnellen DID-Wechseln zu begrenzen.
@@ -44,7 +40,7 @@ class DidLogWriter:
 
     # Kompaktes Log-Format: eine Zeile je Ereignis, die ID einmal je Text.
     LOG_VERSION: int = 3
-    LOG_FIELDS: Tuple[str, ...] = ("DateTime", "Category", "Text", "Active", "Unknown", "ECU")
+    LOG_FIELDS: Tuple[str, ...] = ('DateTime', 'Category', 'Text', 'Active', 'Unknown', 'ECU')
 
     def __init__(self, config_data_path: Path, logger: Any) -> None:
         self.config_data_path = Path(config_data_path)
@@ -68,12 +64,7 @@ class DidLogWriter:
     def supports_did(cls, did_id: Optional[int]) -> bool:
         return did_id in cls.SUPPORTED_DIDS
 
-    def handle_did_update(
-        self,
-        did_id: int,
-        value: Any,
-        ecu: Optional[int] = None,
-    ) -> bool:
+    def handle_did_update(self, did_id: int, value: Any, ecu: Optional[int] = None) -> bool:
         """Prüft, ob die DID für das DID-Log relevant ist, und schreibt sie ggf. fort."""
         if value is None or not self.supports_did(did_id):
             return False
@@ -93,53 +84,50 @@ class DidLogWriter:
 
     @classmethod
     def _normalize_entry(
-        cls,
-        entry: Any,
-        ecu: Optional[int] = None,
-        default_category: Optional[str] = None,
+        cls, entry: Any, ecu: Optional[int] = None, default_category: Optional[str] = None
     ) -> Optional[Dict[str, Any]]:
         if not isinstance(entry, dict):
             return None
 
-        is_flat = "DateTime" in entry and not isinstance(entry.get("DateTime"), dict)
+        is_flat = 'DateTime' in entry and not isinstance(entry.get('DateTime'), dict)
         if is_flat:
             detail = entry
             dt: Dict[str, Any] = entry
             detected_level = None
         else:
             detail, detected_level = cls._extract_detail_and_level(entry)
-            dt = entry.get("DateTime") if isinstance(entry.get("DateTime"), dict) else {}
+            dt = entry.get('DateTime') if isinstance(entry.get('DateTime'), dict) else {}
 
-        level = entry.get("Level") or detected_level or default_category
+        level = entry.get('Level') or detected_level or default_category
         return {
-            "ID": detail.get("ID"),
-            "Text": detail.get("Text"),
-            "DateTime": dt.get("DateTime"),
-            "Timestamp": dt.get("Timestamp"),
-            "Unknown": entry.get("Unknown"),
-            "Level": level,
-            "Category": entry.get("Category") or default_category or level,
-            "ECU": entry.get("ECU") if entry.get("ECU") is not None else ecu,
-            "Active": entry.get("Active") if isinstance(entry.get("Active"), bool) else True,
+            'ID': detail.get('ID'),
+            'Text': detail.get('Text'),
+            'DateTime': dt.get('DateTime'),
+            'Timestamp': dt.get('Timestamp'),
+            'Unknown': entry.get('Unknown'),
+            'Level': level,
+            'Category': entry.get('Category') or default_category or level,
+            'ECU': entry.get('ECU') if entry.get('ECU') is not None else ecu,
+            'Active': entry.get('Active') if isinstance(entry.get('Active'), bool) else True,
         }
 
     @staticmethod
     def _entry_key(item: Dict[str, Any]) -> EntryKey:
-        return (item.get("ID"), item.get("Unknown"))
+        return (item.get('ID'), item.get('Unknown'))
 
     @staticmethod
     def _dedup_key(item: Dict[str, Any]) -> DedupKey:
         return (
-            item.get("Category"),
-            item.get("ID"),
-            item.get("Unknown"),
-            item.get("ECU"),
-            item.get("Timestamp"),
-            bool(item.get("Active")),
+            item.get('Category'),
+            item.get('ID'),
+            item.get('Unknown'),
+            item.get('ECU'),
+            item.get('Timestamp'),
+            bool(item.get('Active')),
         )
 
     def _snapshot_path(self) -> Path:
-        return self.config_data_path / "log_dids_active_snapshot.json"
+        return self.config_data_path / 'log_dids_active_snapshot.json'
 
     @classmethod
     def _snapshot_entries(cls, data: Dict[str, Any]) -> List[Dict[str, Any]]:
@@ -148,17 +136,17 @@ class DidLogWriter:
         Raises:
             ValueError, KeyError, TypeError, AttributeError: Wenn der Inhalt nicht lesbar ist.
         """
-        if data.get("Version") == cls.LOG_VERSION:
+        if data.get('Version') == cls.LOG_VERSION:
             return cls.decode_log(data)
 
         entries = []
-        for ecu_str, categories in data["ByEcu"].items():
+        for ecu_str, categories in data['ByEcu'].items():
             if isinstance(categories, list):
-                categories = {"Status": categories}
+                categories = {'Status': categories}
             for category, raw_entries in categories.items():
                 for raw in raw_entries:
                     norm = cls._normalize_entry(raw, ecu=int(ecu_str), default_category=category)
-                    if norm and norm.get("ID") is not None:
+                    if norm and norm.get('ID') is not None:
                         entries.append(norm)
         return entries
 
@@ -168,7 +156,7 @@ class DidLogWriter:
         self._snapshot_loaded = True
 
         snap_path = self._snapshot_path()
-        legacy_snap_path = self.config_data_path / "did_257_snapshot.json"
+        legacy_snap_path = self.config_data_path / 'did_257_snapshot.json'
         if not snap_path.exists() and legacy_snap_path.exists():
             snap_path = legacy_snap_path
 
@@ -176,14 +164,14 @@ class DidLogWriter:
             return
 
         try:
-            entries = self._snapshot_entries(json.loads(snap_path.read_text(encoding="utf-8")))
+            entries = self._snapshot_entries(json.loads(snap_path.read_text(encoding='utf-8')))
         except (OSError, ValueError, KeyError, TypeError, AttributeError) as exc:
-            self.logger.warning(f"DID-Active-Snapshot konnte nicht geladen werden: {exc}")
+            self.logger.warning(f'DID-Active-Snapshot konnte nicht geladen werden: {exc}')
             return
 
         for entry in entries:
-            categories = self._active_by_ecu_cat[entry.get("ECU") or 0]
-            categories.setdefault(entry.get("Category"), {})[self._entry_key(entry)] = entry
+            categories = self._active_by_ecu_cat[entry.get('ECU') or 0]
+            categories.setdefault(entry.get('Category'), {})[self._entry_key(entry)] = entry
 
     def _mark_snapshot_dirty(self) -> None:
         """Merkt eine geänderte aktiven Menge und schreibt den Snapshot getaktet."""
@@ -213,13 +201,13 @@ class DidLogWriter:
         if not isinstance(timestamp, (int, float)):
             return None
         try:
-            return datetime.datetime.fromtimestamp(timestamp // 1000).strftime("%Y-%m-%d %H:%M:%S")
+            return datetime.datetime.fromtimestamp(timestamp // 1000).strftime('%Y-%m-%d %H:%M:%S')
         except (OverflowError, OSError, ValueError):
             return None
 
     @staticmethod
     def _default_level(category: Any) -> Any:
-        return "State" if category == "Status" else category
+        return 'State' if category == 'Status' else category
 
     @classmethod
     def _timestamp_text(cls, timestamp: Any) -> Optional[str]:
@@ -227,15 +215,15 @@ class DidLogWriter:
         text = cls._local_datetime(timestamp)
         if text is None or not timestamp % 1000:
             return text
-        return f"{text}.{int(timestamp % 1000):03d}"
+        return f'{text}.{int(timestamp % 1000):03d}'
 
     @staticmethod
     def _parse_timestamp(text: Optional[str]) -> Optional[int]:
         """Gegenstueck zu _timestamp_text: Zeitstempel in Millisekunden."""
         if text is None:
             return None
-        seconds, _, millis = text.partition(".")
-        moment = datetime.datetime.strptime(seconds, "%Y-%m-%d %H:%M:%S")
+        seconds, _, millis = text.partition('.')
+        moment = datetime.datetime.strptime(seconds, '%Y-%m-%d %H:%M:%S')
         return int(moment.timestamp()) * 1000 + int(millis or 0)
 
     @classmethod
@@ -248,35 +236,35 @@ class DidLogWriter:
         """
 
         def dump(value: Any) -> str:
-            return json.dumps(value, ensure_ascii=False, separators=(", ", ": "))
+            return json.dumps(value, ensure_ascii=False, separators=(', ', ': '))
 
         ids: Dict[str, Any] = {}
         rows: List[str] = []
         for entry in entries:
-            name = entry.get("Text")
+            name = entry.get('Text')
             if isinstance(name, str):
-                ids.setdefault(name, entry.get("ID"))
-            when = cls._timestamp_text(entry.get("Timestamp"))
+                ids.setdefault(name, entry.get('ID'))
+            when = cls._timestamp_text(entry.get('Timestamp'))
             derived = {
-                "ID": ids.get(name),
-                "Timestamp": cls._parse_timestamp(when),
-                "DateTime": when.partition(".")[0] if when else None,
-                "Level": cls._default_level(entry.get("Category")),
+                'ID': ids.get(name),
+                'Timestamp': cls._parse_timestamp(when),
+                'DateTime': when.partition('.')[0] if when else None,
+                'Level': cls._default_level(entry.get('Category')),
             }
-            active = "an" if entry.get("Active") else "aus"
-            row = [when, entry.get("Category"), name, active, entry.get("Unknown"), entry.get("ECU")]
+            active = 'an' if entry.get('Active') else 'aus'
+            row = [when, entry.get('Category'), name, active, entry.get('Unknown'), entry.get('ECU')]
             extra = {key: entry.get(key) for key, value in derived.items() if entry.get(key) != value}
             if extra:
                 row.append(extra)
             rows.append(dump(row))
 
-        id_lines = ",\n".join(f"  {dump(name)}: {dump(value)}" for name, value in sorted(ids.items()))
+        id_lines = ',\n'.join(f'  {dump(name)}: {dump(value)}' for name, value in sorted(ids.items()))
         return (
             f'{{"Version":{cls.LOG_VERSION},\n'
             f'"Count": {len(rows)},\n'
             f'"Fields": {dump(cls.LOG_FIELDS)},\n'
             f'"IDs": {{\n{id_lines}\n}},\n'
-            '"ListEntries": [\n' + ",\n".join(rows) + "\n]}\n"
+            '"ListEntries": [\n' + ',\n'.join(rows) + '\n]}\n'
         )
 
     @classmethod
@@ -286,22 +274,22 @@ class DidLogWriter:
         Raises:
             ValueError, KeyError, TypeError: Wenn der Inhalt nicht lesbar ist.
         """
-        if data.get("Version") != cls.LOG_VERSION:
-            entries = [cls._normalize_entry(raw) for raw in data["ListEntries"]]
+        if data.get('Version') != cls.LOG_VERSION:
+            entries = [cls._normalize_entry(raw) for raw in data['ListEntries']]
             if not all(entries):
-                raise ValueError("unbekannter Eintrag im Log")
+                raise ValueError('unbekannter Eintrag im Log')
             return entries
 
-        fields = data["Fields"]
+        fields = data['Fields']
         entries = []
-        for row in data["ListEntries"]:
+        for row in data['ListEntries']:
             entry = dict(zip(fields, row))
-            when = entry["DateTime"]
-            entry["Active"] = entry["Active"] == "an"
-            entry["ID"] = data["IDs"].get(entry["Text"])
-            entry["Timestamp"] = cls._parse_timestamp(when)
-            entry["DateTime"] = when.partition(".")[0] if when else None
-            entry["Level"] = cls._default_level(entry["Category"])
+            when = entry['DateTime']
+            entry['Active'] = entry['Active'] == 'an'
+            entry['ID'] = data['IDs'].get(entry['Text'])
+            entry['Timestamp'] = cls._parse_timestamp(when)
+            entry['DateTime'] = when.partition('.')[0] if when else None
+            entry['Level'] = cls._default_level(entry['Category'])
             if len(row) > len(fields):
                 entry.update(row[len(fields)])
             entries.append(entry)
@@ -312,27 +300,27 @@ class DidLogWriter:
         if not path.exists():
             return []
         try:
-            data = json.loads(path.read_text(encoding="utf-8"))
+            data = json.loads(path.read_text(encoding='utf-8'))
             entries = self.decode_log(data)
-            if data.get("Version") != self.LOG_VERSION:
+            if data.get('Version') != self.LOG_VERSION:
                 # Original einmalig behalten, bevor es im neuen Format ueberschrieben wird
-                backup = path.with_name(f"{path.stem}.v1{path.suffix}")
+                backup = path.with_name(f'{path.stem}.v1{path.suffix}')
                 if not backup.exists():
                     shutil.copy2(path, backup)
             return entries
         except (OSError, ValueError, KeyError, TypeError, AttributeError) as exc:
-            self.logger.error(f"Log-File {path} nicht lesbar, es wird nicht ueberschrieben: {exc}")
+            self.logger.error(f'Log-File {path} nicht lesbar, es wird nicht ueberschrieben: {exc}')
             return None
 
     def _write_log(self, path: Path, entries: List[Dict[str, Any]]) -> bool:
         """Schreibt Meldungen atomar im Zeilenformat, True bei Erfolg."""
-        tmp_path = path.with_name(path.name + ".tmp")
+        tmp_path = path.with_name(path.name + '.tmp')
         try:
             path.parent.mkdir(parents=True, exist_ok=True)
-            tmp_path.write_text(self.encode_log(entries), encoding="utf-8")
+            tmp_path.write_text(self.encode_log(entries), encoding='utf-8')
             os.replace(tmp_path, path)
         except OSError as exc:
-            self.logger.error(f"{path.name} schreiben fehlgeschlagen: {exc}")
+            self.logger.error(f'{path.name} schreiben fehlgeschlagen: {exc}')
             return False
         return True
 
@@ -340,7 +328,7 @@ class DidLogWriter:
         """True, wenn die Datei vorhanden ist und nicht im aktuellen Format vorliegt."""
         marker = f'{{"Version":{self.LOG_VERSION},'
         try:
-            with path.open(encoding="utf-8") as fh:
+            with path.open(encoding='utf-8') as fh:
                 return fh.read(len(marker)) != marker
         except FileNotFoundError:
             return False
@@ -349,60 +337,50 @@ class DidLogWriter:
 
     def convert_log(self) -> None:
         """Stellt Ereignislog und Snapshot auf das aktuelle Format um."""
-        log_path = self.config_data_path / "log_dids.json"
+        log_path = self.config_data_path / 'log_dids.json'
         with self._log_lock:
-            old_snapshot = self.config_data_path / "did_active_snapshot.json"
+            old_snapshot = self.config_data_path / 'did_active_snapshot.json'
             if old_snapshot.exists() and not self._snapshot_path().exists():
                 try:
                     os.replace(old_snapshot, self._snapshot_path())
                 except OSError as exc:
-                    self.logger.error(f"{old_snapshot.name} umbenennen fehlgeschlagen: {exc}")
+                    self.logger.error(f'{old_snapshot.name} umbenennen fehlgeschlagen: {exc}')
 
             if self._needs_conversion(log_path):
                 entries = self._load_existing_entries(log_path)
                 if entries is not None and self._write_log(log_path, entries):
-                    self.logger.info(f"Ereignislog auf das aktuelle Format umgestellt ({len(entries)} Eintraege).")
+                    self.logger.info(f'Ereignislog auf das aktuelle Format umgestellt ({len(entries)} Eintraege).')
 
             if self._needs_conversion(self._snapshot_path()):
                 try:
-                    self._snapshot_entries(json.loads(self._snapshot_path().read_text(encoding="utf-8")))
+                    self._snapshot_entries(json.loads(self._snapshot_path().read_text(encoding='utf-8')))
                 except (OSError, ValueError, KeyError, TypeError, AttributeError) as exc:
-                    self.logger.warning(f"DID-Active-Snapshot nicht lesbar, keine Umstellung: {exc}")
+                    self.logger.warning(f'DID-Active-Snapshot nicht lesbar, keine Umstellung: {exc}')
                     return
                 self._load_snapshot()
                 self._save_snapshot()
 
     def _build_activated_entry(
-        self,
-        item: Dict[str, Any],
-        hist_map: Dict[EntryKey, Tuple[Any, Any]],
-        now_str: str,
-        now_ts: int,
+        self, item: Dict[str, Any], hist_map: Dict[EntryKey, Tuple[Any, Any]], now_str: str, now_ts: int
     ) -> Dict[str, Any]:
         # Ereignis-Zeitstempel: primär der Eintrag selbst (aktives DID trägt ihn),
         # sonst der Historien-Zeitstempel, zuletzt die Erkennungszeit.
         h_ts, h_dt = hist_map.get(self._entry_key(item), (None, None))
         return {
             **item,
-            "DateTime": item.get("DateTime") or h_dt or now_str,
-            "Timestamp": item.get("Timestamp") or h_ts or now_ts,
-            "Active": True,
+            'DateTime': item.get('DateTime') or h_dt or now_str,
+            'Timestamp': item.get('Timestamp') or h_ts or now_ts,
+            'Active': True,
         }
 
     def _process_active_did(
-        self,
-        raw_entries: List[Any],
-        category: str,
-        ecu: Optional[int],
-        ecu_key: int,
-        now_str: str,
-        now_ts: int,
+        self, raw_entries: List[Any], category: str, ecu: Optional[int], ecu_key: int, now_str: str, now_ts: int
     ) -> List[Dict[str, Any]]:
         current_active: Dict[EntryKey, Dict[str, Any]] = {}
         for raw in raw_entries:
             norm = self._normalize_entry(raw, ecu=ecu, default_category=category)
-            if norm and norm.get("ID") is not None:
-                norm["Active"] = True
+            if norm and norm.get('ID') is not None:
+                norm['Active'] = True
                 current_active[self._entry_key(norm)] = norm
 
         ecu_cats = self._active_by_ecu_cat[ecu_key]
@@ -431,7 +409,7 @@ class DidLogWriter:
             for k, item in prev_active.items():
                 if k not in current_active:
                     changed = True
-                    to_add.append({**item, "Active": False})
+                    to_add.append({**item, 'Active': False})
 
         if changed or not has_prev:
             ecu_cats[category] = current_active
@@ -440,11 +418,7 @@ class DidLogWriter:
         return to_add
 
     def _process_history_did(
-        self,
-        raw_entries: List[Any],
-        category: Optional[str],
-        ecu: Optional[int],
-        ecu_key: int,
+        self, raw_entries: List[Any], category: Optional[str], ecu: Optional[int], ecu_key: int
     ) -> List[Dict[str, Any]]:
         to_add: List[Dict[str, Any]] = []
         # Kategorien-Status für diese ECU.
@@ -454,19 +428,16 @@ class DidLogWriter:
 
         for raw in raw_entries:
             norm = self._normalize_entry(raw, ecu=ecu, default_category=category)
-            if not norm or norm.get("ID") is None:
+            if not norm or norm.get('ID') is None:
                 continue
 
             k = self._entry_key(norm)
             if category is not None:
                 # Historien-Zeitstempel pflegen (Referenz für 'an'-Ereignisse des aktiven DIDs).
-                ts = norm.get("Timestamp") or 0
+                ts = norm.get('Timestamp') or 0
                 prev_ts = self._last_hist_ts_by_ecu_cat[ecu_key][category].get(k, (0, None))[0] or 0
                 if ts >= prev_ts:
-                    self._last_hist_ts_by_ecu_cat[ecu_key][category][k] = (
-                        norm.get("Timestamp"),
-                        norm.get("DateTime"),
-                    )
+                    self._last_hist_ts_by_ecu_cat[ecu_key][category][k] = (norm.get('Timestamp'), norm.get('DateTime'))
 
                 # Vor dem ersten aktiven Poll ist der An/Aus-Zustand unbekannt:
                 # noch kein 'aus' protokollieren, sonst Fehlereignisse.
@@ -477,25 +448,20 @@ class DidLogWriter:
                 if k in active_keys:
                     continue
 
-            norm["Active"] = False
+            norm['Active'] = False
             to_add.append(norm)
 
         return to_add
 
-    def write_log_did_entries(
-        self,
-        value: Any,
-        did_id: Optional[int] = None,
-        ecu: Optional[int] = None,
-    ) -> None:
-        if not isinstance(value, dict) or not isinstance(value.get("ListEntries"), list):
+    def write_log_did_entries(self, value: Any, did_id: Optional[int] = None, ecu: Optional[int] = None) -> None:
+        if not isinstance(value, dict) or not isinstance(value.get('ListEntries'), list):
             return
 
         self._load_snapshot()
 
         ecu_key = ecu if ecu is not None else 0
         now_local = datetime.datetime.now().astimezone()
-        now_str = now_local.strftime("%Y-%m-%d %H:%M:%S")
+        now_str = now_local.strftime('%Y-%m-%d %H:%M:%S')
         now_ts = int(now_local.timestamp() * 1000)
 
         active_category = self.ACTIVE_DID_TO_CATEGORY.get(did_id) if did_id is not None else None
@@ -503,7 +469,7 @@ class DidLogWriter:
 
         if active_category is not None:
             to_add = self._process_active_did(
-                raw_entries=value["ListEntries"],
+                raw_entries=value['ListEntries'],
                 category=active_category,
                 ecu=ecu,
                 ecu_key=ecu_key,
@@ -512,16 +478,13 @@ class DidLogWriter:
             )
         else:
             to_add = self._process_history_did(
-                raw_entries=value["ListEntries"],
-                category=history_category,
-                ecu=ecu,
-                ecu_key=ecu_key,
+                raw_entries=value['ListEntries'], category=history_category, ecu=ecu, ecu_key=ecu_key
             )
 
         if not to_add:
             return
 
-        path = self.config_data_path / "log_dids.json"
+        path = self.config_data_path / 'log_dids.json'
         existing = self._load_existing_entries(path)
         if existing is None:
             return
@@ -540,8 +503,8 @@ class DidLogWriter:
 
         existing.sort(
             key=lambda e: (
-                e.get("Timestamp") if isinstance(e.get("Timestamp"), (int, float)) else 0,
-                e.get("DateTime") if isinstance(e.get("DateTime"), str) else "",
+                e.get('Timestamp') if isinstance(e.get('Timestamp'), (int, float)) else 0,
+                e.get('DateTime') if isinstance(e.get('DateTime'), str) else '',
             )
         )
 

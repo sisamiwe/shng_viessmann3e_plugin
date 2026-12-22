@@ -18,7 +18,7 @@ installiert ist (Anlaufphase des Plugins).
 
 import logging
 
-_module_logger = logging.getLogger("custom_dids")
+_module_logger = logging.getLogger('custom_dids')
 
 # Schema-Tabelle: did -> (open3e-Name, Anzahl Int16-Felder, Einheit, Zugriff)
 # Reine Daten, keine open3e-Importe -> in der Anlaufphase des Plugins sicher.
@@ -26,15 +26,15 @@ _module_logger = logging.getLogger("custom_dids")
 # einen O3EComplexType aus n x O3EInt16 (little endian, Faktor 0.1 / scale=10).
 SCHEMAS = {
     # 6 x Int16 = 12 Bytes: Minimum/Maximum Flow Set Temperature Cooling.
-    2409: ("MixerOneCircuitMinimumMaximumFlowSetTemperatureCooling", 6, "°C", "ro"),
-    2410: ("MixerTwoCircuitMinimumMaximumFlowSetTemperatureCooling", 6, "°C", "ro"),
-    2411: ("MixerThreeCircuitMinimumMaximumFlowSetTemperatureCooling", 6, "°C", "ro"),
-    2412: ("MixerFourCircuitMinimumMaximumFlowSetTemperatureCooling", 6, "°C", "ro"),
+    2409: ('MixerOneCircuitMinimumMaximumFlowSetTemperatureCooling', 6, '°C', 'ro'),
+    2410: ('MixerTwoCircuitMinimumMaximumFlowSetTemperatureCooling', 6, '°C', 'ro'),
+    2411: ('MixerThreeCircuitMinimumMaximumFlowSetTemperatureCooling', 6, '°C', 'ro'),
+    2412: ('MixerFourCircuitMinimumMaximumFlowSetTemperatureCooling', 6, '°C', 'ro'),
     # 3 x Int16 = 6 Bytes: Target Value Relative Humidity Cooling.
-    2417: ("MixerOneCircuitTargetValueRelativeHumidityCooling", 3, "%", "rw"),
-    2418: ("MixerTwoCircuitTargetValueRelativeHumidityCooling", 3, "%", "rw"),
-    2419: ("MixerThreeCircuitTargetValueRelativeHumidityCooling", 3, "%", "rw"),
-    2420: ("MixerFourCircuitTargetValueRelativeHumidityCooling", 3, "%", "rw"),
+    2417: ('MixerOneCircuitTargetValueRelativeHumidityCooling', 3, '%', 'rw'),
+    2418: ('MixerTwoCircuitTargetValueRelativeHumidityCooling', 3, '%', 'rw'),
+    2419: ('MixerThreeCircuitTargetValueRelativeHumidityCooling', 3, '%', 'rw'),
+    2420: ('MixerFourCircuitTargetValueRelativeHumidityCooling', 3, '%', 'rw'),
 }
 
 
@@ -51,16 +51,13 @@ def _build_definitions() -> dict:
     definitions = {}
     for did, (name, count, unit, acc) in SCHEMAS.items():
         # Sub-Feldnamen bitte an die tatsaechliche Fachbedeutung anpassen.
-        subs = [
-            O3EInt16(2, f"Value{i}", scale=10, unit=unit, acc=acc)
-            for i in range(1, count + 1)
-        ]
+        subs = [O3EInt16(2, f'Value{i}', scale=10, unit=unit, acc=acc) for i in range(1, count + 1)]
         definitions[did] = O3EComplexType(count * 2, name, subs, acc=acc)
 
     # Spezialisierung: Einzel-Codecs, die nicht dem Int16-Reihen-Schema folgen.
     # 923 RealTimeClockStatus: 8 Byte VM-Datum/Zeit (Jahr=b0*100+b1, Mon, Tag,
     # [WD], Std, Min, Sek) -> 2026-12-09 15:23:50.
-    definitions[923] = O3EDateTime(8, "RealTimeClockStatus", "VM", acc="ro")
+    definitions[923] = O3EDateTime(8, 'RealTimeClockStatus', 'VM', acc='ro')
     return definitions
 
 
@@ -76,7 +73,7 @@ def apply_custom_dids(o3e) -> int:
     Returns:
         Anzahl der geschriebenen DIDs (0, wenn keine Instanz/kein Zugriff).
     """
-    data_identifiers = getattr(o3e, "dataIdentifiers", None)
+    data_identifiers = getattr(o3e, 'dataIdentifiers', None)
     if not data_identifiers:
         return 0
 
@@ -84,9 +81,9 @@ def apply_custom_dids(o3e) -> int:
     for did, codec in _build_definitions().items():
         existing = data_identifiers.get(did)
         if existing is not None and type(existing).__name__ == type(codec).__name__:
-            _module_logger.debug("DID %d: gleicher Codec-Typ %s - ersetzt.", did, type(codec).__name__)
+            _module_logger.debug('DID %d: gleicher Codec-Typ %s - ersetzt.', did, type(codec).__name__)
         data_identifiers[did] = codec
         count += 1
 
-    _module_logger.info("Lokale open3e-Datentypen angewendet: %d DID(s).", count)
+    _module_logger.info('Lokale open3e-Datentypen angewendet: %d DID(s).', count)
     return count

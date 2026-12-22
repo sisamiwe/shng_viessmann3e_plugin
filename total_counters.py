@@ -45,7 +45,7 @@ import time
 from pathlib import Path
 from typing import Any, Dict, Optional, Tuple
 
-_module_logger = logging.getLogger("total_counters")
+_module_logger = logging.getLogger('total_counters')
 
 # Energiearten und ihre Quell-DIDs.
 #
@@ -57,37 +57,37 @@ _module_logger = logging.getLogger("total_counters")
 # Erzeugte Energie  (Ausgang: Waerme/Strom, die das Geraet bereitstellt)
 AGGREGATE_DIDS: Dict[int, str] = {
     # --- Verbrauch ---
-    548: "heating_in",   # EnergyConsumptionCentralHeating
-    565: "dhw_in",       # EnergyConsumptionDomesticHotWater
-    566: "cooling_in",   # EnergyConsumptionCooling
+    548: 'heating_in',  # EnergyConsumptionCentralHeating
+    565: 'dhw_in',  # EnergyConsumptionDomesticHotWater
+    566: 'cooling_in',  # EnergyConsumptionCooling
     # --- Erzeugung ---
-    1211: "heating_out",     # GeneratedCentralHeatingOutput
-    1391: "dhw_out",         # GeneratedDomesticHotWaterOutput
-    2529: "cooling_out",     # GeneratedCoolingOutput
+    1211: 'heating_out',  # GeneratedCentralHeatingOutput
+    1391: 'dhw_out',  # GeneratedDomesticHotWaterOutput
+    2529: 'cooling_out',  # GeneratedCoolingOutput
 }
 YEAR_MATRIX_DIDS: Dict[int, str] = {
     # --- Verbrauch ---
-    1316: "heating_in",  # EnergyConsumptionCentralHeatingYearMatrix
-    1333: "dhw_in",      # EnergyConsumptionDomesticHotWaterYearMatrix
-    1334: "cooling_in",  # EnergyConsumptionCoolingYearMatrix
+    1316: 'heating_in',  # EnergyConsumptionCentralHeatingYearMatrix
+    1333: 'dhw_in',  # EnergyConsumptionDomesticHotWaterYearMatrix
+    1334: 'cooling_in',  # EnergyConsumptionCoolingYearMatrix
     # --- Erzeugung ---
-    1337: "heating_out",     # GeneratedCentralHeatingOutputYearMatrix
-    1393: "dhw_out",         # GeneratedDomesticHotWaterOutputYearMatrix
-    2528: "cooling_out",     # GeneratedCoolingOutputYearMatrix
+    1337: 'heating_out',  # GeneratedCentralHeatingOutputYearMatrix
+    1393: 'dhw_out',  # GeneratedDomesticHotWaterOutputYearMatrix
+    2528: 'cooling_out',  # GeneratedCoolingOutputYearMatrix
 }
 
 # Die Aggregat-Felder enthalten schon den skalaren Wert (open3e wendet
 # scale=10 an) und muessen nur unter diesem Schluessel ausgelesen werden.
-CUR_FIELD = "CurrentYear"
-PREV_FIELD = "PastYear"
+CUR_FIELD = 'CurrentYear'
+PREV_FIELD = 'PastYear'
 
 # Feldnamen in den Jahres-Matrizen.
-MATRIX_CUR_FIELD = "CurrentYear"
+MATRIX_CUR_FIELD = 'CurrentYear'
 
 # Verbrauchte Energie: Einzelarten und der daraus gebildete Summenwert "total_in".
-CONSUMPTION_ARTS: Tuple[str, ...] = ("heating_in", "dhw_in", "cooling_in")
+CONSUMPTION_ARTS: Tuple[str, ...] = ('heating_in', 'dhw_in', 'cooling_in')
 # Erzeugte Waerme: Einzelarten und der Summenwert "total_out".
-GENERATED_HEAT_ARTS: Tuple[str, ...] = ("heating_out", "dhw_out", "cooling_out")
+GENERATED_HEAT_ARTS: Tuple[str, ...] = ('heating_out', 'dhw_out', 'cooling_out')
 
 # Alle Zustandsarten (Verbrauch + Erzeugung).
 ARTS: Tuple[str, ...] = CONSUMPTION_ARTS + GENERATED_HEAT_ARTS
@@ -240,17 +240,17 @@ class EnergyTotalizer:
             erst noch bestaetigt werden muss.
         """
         ecu, art = key
-        dropped = cur < st["current"] - EPSILON
+        dropped = cur < st['current'] - EPSILON
         # Die Jahreszahl zaehlt nur, wenn so lange nicht gelesen wurde, dass das
         # neue Jahr den letzten Stand schon wieder ueberholt hat.
         rolled_over = (
-            abs(past - st["past"]) > EPSILON
-            and past >= st["current"] - EPSILON
-            and (dropped or self._current_year() > (st["year"] or self._current_year()))
+            abs(past - st['past']) > EPSILON
+            and past >= st['current'] - EPSILON
+            and (dropped or self._current_year() > (st['year'] or self._current_year()))
         )
         if rolled_over:
             self.logger.info(
-                "Energie-Gesamtzaehler [%s/ecu=%s]: Jahreswechsel, %.1f kWh in Basis uebernommen.", art, ecu, past
+                'Energie-Gesamtzaehler [%s/ecu=%s]: Jahreswechsel, %.1f kWh in Basis uebernommen.', art, ecu, past
             )
             return past
         if not dropped:
@@ -259,10 +259,12 @@ class EnergyTotalizer:
             self._unconfirmed_drops.add(key)
             return None
         self.logger.warning(
-            "Energie-Gesamtzaehler [%s/ecu=%s]: Jahreszaehler zurueckgesetzt, %.1f kWh in Basis uebernommen.",
-            art, ecu, st["current"],
+            'Energie-Gesamtzaehler [%s/ecu=%s]: Jahreszaehler zurueckgesetzt, %.1f kWh in Basis uebernommen.',
+            art,
+            ecu,
+            st['current'],
         )
-        return st["current"]
+        return st['current']
 
     def _update_art(self, ecu: int, art: str, cur: float, past: float) -> None:
         key = (ecu, art)
@@ -270,23 +272,21 @@ class EnergyTotalizer:
 
         if st is None:
             # Erstlauf: das Vorjahr gehoert zur Basis.
-            st = {"baseline": past, "current": cur, "past": past, "last": 0.0}
+            st = {'baseline': past, 'current': cur, 'past': past, 'last': 0.0}
             self._state[key] = st
-            self.logger.info(
-                "Energie-Gesamtzaehler [%s/ecu=%s] initialisiert (basis=%.1f kWh).", art, ecu, past
-            )
+            self.logger.info('Energie-Gesamtzaehler [%s/ecu=%s] initialisiert (basis=%.1f kWh).', art, ecu, past)
         else:
-            if st["current"] is None:  # Zustand aus Version 1
-                st["current"] = max(st["last"] - st["baseline"], 0.0)
-                st["past"] = past
+            if st['current'] is None:  # Zustand aus Version 1
+                st['current'] = max(st['last'] - st['baseline'], 0.0)
+                st['past'] = past
             finished = self._finished_amount(key, st, cur, past)
             if finished is None:
                 return
-            st["baseline"] += finished
+            st['baseline'] += finished
 
         self._unconfirmed_drops.discard(key)
-        total = max(st["baseline"] + cur, st["last"])
-        changed = total - st["last"] > EPSILON or cur != st["current"] or past != st["past"]
+        total = max(st['baseline'] + cur, st['last'])
+        changed = total - st['last'] > EPSILON or cur != st['current'] or past != st['past']
         st.update(current=cur, past=past, year=self._current_year(), last=total)
         if changed:
             self._mark_dirty()
@@ -301,7 +301,7 @@ class EnergyTotalizer:
         Noch unbekannte Arten werden uebersprungen.
         """
         result: Dict[str, float] = {}
-        for sum_key, arts in (("total_in", CONSUMPTION_ARTS), ("total_out", GENERATED_HEAT_ARTS)):
+        for sum_key, arts in (('total_in', CONSUMPTION_ARTS), ('total_out', GENERATED_HEAT_ARTS)):
             known = {art: self._totals[(ecu, art)] for art in arts if (ecu, art) in self._totals}
             if known:
                 result.update(known)
@@ -314,20 +314,22 @@ class EnergyTotalizer:
             return
         # Grobe Plausibilitaet: Matrix-Jahressumme und Aggregat-CurrentYear
         # sollten nahe beieinander liegen (gleiches Kalenderjahr).
-        baseline = self._state.get((ecu, art), {}).get("baseline", 0.0)
+        baseline = self._state.get((ecu, art), {}).get('baseline', 0.0)
         agg_year_part = agg_cur - baseline
         if abs(agg_year_part - matrix_cur) > max(5.0, 0.05 * max(matrix_cur, 1.0)):
             self.logger.warning(
-                "Energie-Kreuzcheck [%s/ecu=%s]: Aggregat-Jahr=%.1f kWh, "
-                "Jahresmatrix=%.1f kWh weichen ab.",
-                art, ecu, agg_year_part, matrix_cur,
+                'Energie-Kreuzcheck [%s/ecu=%s]: Aggregat-Jahr=%.1f kWh, Jahresmatrix=%.1f kWh weichen ab.',
+                art,
+                ecu,
+                agg_year_part,
+                matrix_cur,
             )
 
     # ------------------------------------------------------------------ #
     # Persistenz
     # ------------------------------------------------------------------ #
     def _state_path(self) -> Path:
-        return self.config_data_path / "energy_totals.json"
+        return self.config_data_path / 'energy_totals.json'
 
     def _mark_dirty(self) -> None:
         self._dirty = True
@@ -343,39 +345,39 @@ class EnergyTotalizer:
         if not path.exists():
             return
         try:
-            data = json.loads(path.read_text(encoding="utf-8"))
-            for ecu_str, arts in data["ByEcu"].items():
+            data = json.loads(path.read_text(encoding='utf-8'))
+            for ecu_str, arts in data['ByEcu'].items():
                 for art, st in arts.items():
                     if art not in ARTS:
                         continue
                     entry = {
-                        "baseline": float(st["baseline"]),
-                        "current": float(st["current"]) if "current" in st else None,
-                        "past": float(st["past"]) if "past" in st else None,
-                        "year": st.get("year"),
-                        "last": float(st["last"]),
+                        'baseline': float(st['baseline']),
+                        'current': float(st['current']) if 'current' in st else None,
+                        'past': float(st['past']) if 'past' in st else None,
+                        'year': st.get('year'),
+                        'last': float(st['last']),
                     }
                     self._state[(int(ecu_str), art)] = entry
-                    self._totals[(int(ecu_str), art)] = entry["last"]
+                    self._totals[(int(ecu_str), art)] = entry['last']
         except (OSError, ValueError, KeyError, TypeError, AttributeError) as exc:
             # Nicht mit neu begonnenen Staenden weiterrechnen oder die Datei ersetzen
             self._load_failed = True
             self._state.clear()
             self._totals.clear()
             self.logger.error(
-                "Energie-Gesamtzaehler-Zustand %s nicht lesbar, Gesamtzaehler bleiben unveraendert: %s", path, exc
+                'Energie-Gesamtzaehler-Zustand %s nicht lesbar, Gesamtzaehler bleiben unveraendert: %s', path, exc
             )
             return
 
-        self.logger.debug("Energie-Gesamtzaehler-Zustand geladen: %d Eintraege.", len(self._state))
+        self.logger.debug('Energie-Gesamtzaehler-Zustand geladen: %d Eintraege.', len(self._state))
 
     def _save(self) -> None:
         payload = {
-            "Version": STATE_VERSION,
-            "UpdatedAt": datetime.datetime.now().astimezone().strftime("%Y-%m-%d %H:%M:%S"),
-            "ByEcu": {},
+            'Version': STATE_VERSION,
+            'UpdatedAt': datetime.datetime.now().astimezone().strftime('%Y-%m-%d %H:%M:%S'),
+            'ByEcu': {},
         }
-        by_ecu = payload["ByEcu"]
+        by_ecu = payload['ByEcu']
         for (ecu, art), st in self._state.items():
             # noch nicht gelesene Eintraege aus Version 1 haben weder current noch past
             by_ecu.setdefault(str(ecu), {})[art] = {
@@ -385,12 +387,12 @@ class EnergyTotalizer:
             }
 
         path = self._state_path()
-        tmp_path = path.with_suffix(path.suffix + ".tmp")
+        tmp_path = path.with_suffix(path.suffix + '.tmp')
         try:
             path.parent.mkdir(parents=True, exist_ok=True)
-            tmp_path.write_text(json.dumps(payload, ensure_ascii=False, indent=2), encoding="utf-8")
+            tmp_path.write_text(json.dumps(payload, ensure_ascii=False, indent=2), encoding='utf-8')
             os.replace(tmp_path, path)
             self._dirty = False
             self._last_save = time.monotonic()
         except OSError as exc:
-            self.logger.error("Energie-Gesamtzaehler-Zustand schreiben fehlgeschlagen: %s", exc)
+            self.logger.error('Energie-Gesamtzaehler-Zustand schreiben fehlgeschlagen: %s', exc)

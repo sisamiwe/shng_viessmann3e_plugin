@@ -75,13 +75,10 @@ class WebInterface(SmartPluginWebIf):
         dids = {}
         for ecu, client_entry in self.plugin.clients.items():
             target_client = client_entry['client']
-            
+
             # DIDs für diese ECU abrufen und direkt als Dictionary aufbauen
             dids[ecu] = {
-                did: {
-                    'name': did_entry.get('id', ''),
-                    'desc': did_entry.get('args', {}).get('desc', '')
-                }
+                did: {'name': did_entry.get('id', ''), 'desc': did_entry.get('args', {}).get('desc', '')}
                 for did, did_entry in target_client.list_dids().items()
             }
 
@@ -93,29 +90,32 @@ class WebInterface(SmartPluginWebIf):
         for ecu, client_entry in self.plugin.clients.items():
             device_name = client_entry.get('name', '')
             for did, info in sorted(dids.get(ecu, {}).items()):
-                did_rows.append({
-                    'ecu': ecu,
-                    'did': did,
-                    'device': device_name,
-                    'name': info.get('name', ''),
-                    'desc': info.get('desc', ''),
-                })
+                did_rows.append(
+                    {
+                        'ecu': ecu,
+                        'did': did,
+                        'device': device_name,
+                        'name': info.get('name', ''),
+                        'desc': info.get('desc', ''),
+                    }
+                )
 
-        return tmpl.render(plugin_shortname=self.plugin.get_shortname(),
-                           plugin_version=self.plugin.get_version(),
-                           plugin_info=self.plugin.get_info(),
-                           open3e_items=open3e_items,
-                           open3e_item_count=open3e_item_count,
-                           device_count=device_count,
-                           dids = dids,
-                           did_rows = did_rows,
-                           did_values = self._did_values(),
-                           open3e_status = open3e_status,
-                           total_dids = total_dids,
-                           p=self.plugin,
-                           webif_pagelength=pagelength,
-                           hex=hex
-                           )
+        return tmpl.render(
+            plugin_shortname=self.plugin.get_shortname(),
+            plugin_version=self.plugin.get_version(),
+            plugin_info=self.plugin.get_info(),
+            open3e_items=open3e_items,
+            open3e_item_count=open3e_item_count,
+            device_count=device_count,
+            dids=dids,
+            did_rows=did_rows,
+            did_values=self._did_values(),
+            open3e_status=open3e_status,
+            total_dids=total_dids,
+            p=self.plugin,
+            webif_pagelength=pagelength,
+            hex=hex,
+        )
 
     @cherrypy.expose
     def read_did(self, ecu=None, did=None):
@@ -133,13 +133,13 @@ class WebInterface(SmartPluginWebIf):
 
         client_entry = self.plugin.clients.get(ecu_i)
         if client_entry is None:
-            self.logger.warning(f"read_did: Kein Client für ECU {hex(ecu_i)} gefunden")
+            self.logger.warning(f'read_did: Kein Client für ECU {hex(ecu_i)} gefunden')
             return json.dumps({'success': False, 'value': None})
 
         try:
             value = client_entry['client'].read_did(did_i)
         except Exception as exc:
-            self.logger.error(f"read_did: Fehler beim Lesen von DID {did_i} an ECU {hex(ecu_i)}: {exc}")
+            self.logger.error(f'read_did: Fehler beim Lesen von DID {did_i} an ECU {hex(ecu_i)}: {exc}')
             return json.dumps({'success': False, 'value': None})
 
         try:
@@ -158,7 +158,7 @@ class WebInterface(SmartPluginWebIf):
         try:
             message = self.plugin.install_open3e()
         except Exception as exc:
-            self.logger.error(f"install_open3e: Fehler: {exc}", exc_info=True)
+            self.logger.error(f'install_open3e: Fehler: {exc}', exc_info=True)
             return json.dumps({'success': False, 'message': str(exc)})
         return json.dumps({'success': True, 'message': message})
 
@@ -173,17 +173,17 @@ class WebInterface(SmartPluginWebIf):
         try:
             message = self.plugin.update_and_rescan()
         except Exception as exc:
-            self.logger.error(f"update_scan: Fehler: {exc}", exc_info=True)
+            self.logger.error(f'update_scan: Fehler: {exc}', exc_info=True)
             return json.dumps({'success': False, 'message': str(exc)})
         return json.dumps({'success': True, 'message': message})
 
     def _trigger_scan(self):
         """Trigger the depict_system scan in the plugin."""
         try:
-            self.logger.info("WebIF: Starting device scan via depict_system")
+            self.logger.info('WebIF: Starting device scan via depict_system')
             self.plugin.depict_system()
         except Exception as e:
-            self.logger.error(f"WebIF: Error during device scan: {e}")
+            self.logger.error(f'WebIF: Error during device scan: {e}')
 
     @staticmethod
     def _to_web_value(val):
