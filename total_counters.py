@@ -43,7 +43,7 @@ import logging
 import os
 import time
 from pathlib import Path
-from typing import Any, Dict, Optional, Tuple
+from typing import Any, Dict, Tuple
 
 _module_logger = logging.getLogger('total_counters')
 
@@ -96,7 +96,7 @@ STATE_VERSION = 2
 EPSILON = 0.05  # kWh, kleinere Abweichungen sind Rundung
 
 
-def _scalar_field(value: Any, name: str) -> Optional[float]:
+def _scalar_field(value: Any, name: str) -> float | None:
     """Liest ein skalares numerisches Feld aus einem dekodierten Dict."""
     if not isinstance(value, dict):
         return None
@@ -106,7 +106,7 @@ def _scalar_field(value: Any, name: str) -> Optional[float]:
     return float(raw)
 
 
-def _sum_numeric(node: Any) -> Optional[float]:
+def _sum_numeric(node: Any) -> float | None:
     """Summiert rekursiv alle numerischen Blaetter unter ``node``.
 
     Robust gegen die wechselnden Dekodier-Formen von open3e (dict nach Name,
@@ -187,7 +187,7 @@ class EnergyTotalizer:
     # ------------------------------------------------------------------ #
     # Oeffentliche API
     # ------------------------------------------------------------------ #
-    def observe(self, did_id: int, ecu: int, value: Any) -> Optional[Dict[str, float]]:
+    def observe(self, did_id: int, ecu: int, value: Any) -> Dict[str, float] | None:
         """Nimmt einen gelesenen DID-Wert entgegen.
 
         Returns:
@@ -232,7 +232,7 @@ class EnergyTotalizer:
     def _current_year(self) -> int:
         return datetime.datetime.now().astimezone().year
 
-    def _finished_amount(self, key: Tuple[int, str], st: Dict[str, Any], cur: float, past: float) -> Optional[float]:
+    def _finished_amount(self, key: Tuple[int, str], st: Dict[str, Any], cur: float, past: float) -> float | None:
         """Ermittelt, was seit dem letzten Lesen abgeschlossen wurde.
 
         Returns:

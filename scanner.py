@@ -10,7 +10,7 @@ import time
 from concurrent.futures import ThreadPoolExecutor, as_completed
 from dataclasses import dataclass
 from pathlib import Path
-from typing import Dict, List, Optional, Tuple
+from typing import Any, Dict, List, Tuple
 
 from . import client as client_module
 
@@ -68,7 +68,7 @@ DEFAULT_DELAY_MS = 20
 
 CAN_BITRATE = 250000  # wird von SocketCAN ignoriert; Bitrate setzt das Betriebssystem
 ISOTP_PARAMS: dict = {}  # optionale ISO-TP-Parameter (Standardwerte der Bibliothek)
-PROBE_P2_TIMEOUT: Optional[float] = None  # None = udsoncan-Standard
+PROBE_P2_TIMEOUT: float | None = None  # None = udsoncan-Standard
 SCAN_P2_TIMEOUT: float = 3.0
 MAX_CONSECUTIVE_TIMEOUTS = 25  # danach wird der DID-Scan einer ECU abgebrochen (0 = nie)
 PROGRESS_LOG_EVERY = 500  # Fortschrittsmeldung alle n DIDs
@@ -129,7 +129,7 @@ class SharedCanContext:
             self.bus.shutdown()
 
 
-def make_client_config(p2_timeout: Optional[float] = None) -> dict:
+def make_client_config(p2_timeout: float | None = None) -> dict:
     """Create a udsoncan client configuration dictionary.
 
     Args:
@@ -149,11 +149,10 @@ class Open3EScanner:
 
     SCANNER_VERSION = '0.2.1'
 
-    _ENUM_LINE = re.compile(r'^(?P<name>.*?)\s*\(\s*(?P<num>\d+)\s*\)')
+    #: number in brackets of a line 'name (number)'; the name is what precedes it
+    _ENUM_NUMBER = re.compile(r'\(\s*(?P<num>\d+)\s*\)')
 
-    def __init__(
-        self, bus: str = 'can0', logger: Optional[logging.Logger] = None, write_simul_file: bool = True
-    ) -> None:
+    def __init__(self, bus: str = 'can0', logger: logging.Logger | None = None, write_simul_file: bool = True) -> None:
         """Initialize the Open3E scanner.
 
         Args:
@@ -190,9 +189,11 @@ class Open3EScanner:
 
         dicenums = {}
         for line in lines:
-            m = self._ENUM_LINE.match(line.strip())
-            if m and m.group('name'):
-                dicenums[int(m.group('num'))] = m.group('name')
+            text = line.strip()
+            m = self._ENUM_NUMBER.search(text)
+            name = text[: m.start()].rstrip() if m else ''
+            if name:
+                dicenums[int(m.group('num'))] = name
         self.logger.info('%d DIDs listed.', len(dicenums))
         return dicenums
 
@@ -408,7 +409,7 @@ class Open3EScanner:
             return PythonIsoTpConnection(stack)
         return GuardedIsoTpConnection(stack, get_guard(self.bus_name), rx, txid=tx)
 
-    def probe_ecu(self, shared: SharedCanContext, tx: int, e3_devices: dict) -> Optional[EcuInfo]:
+    def probe_ecu(self, shared: SharedCanContext, tx: int, e3_devices: dict) -> EcuInfo | None:
         """Probe one ECU address for DID 256 (BusIdentification) via SocketCAN.
 
         Args:
@@ -417,7 +418,7 @@ class Open3EScanner:
             e3_devices: Dictionary containing device property mappings.
 
         Returns:
-            Optional[EcuInfo]: An EcuInfo object containing the ECU transmission ID
+            EcuInfo | None: An EcuInfo object containing the ECU transmission ID
             and resolved device property if it responds successfully; otherwise, None.
         """
         rx, t0 = tx + 0x10, time.monotonic()
@@ -493,59 +494,15 @@ class Open3EScanner:
             with UdsClient(conn, config=make_client_config(p2_timeout=SCAN_P2_TIMEOUT)) as client:
                 for did in range(startdid, lastdid + 1):
                     t0 = time.monotonic()
-                    try:
-                        response = client.send_request(
-                            udsoncan.Request(service=ReadDataByIdentifier, data=did.to_bytes(2, byteorder='big'))
-                        )
-                        consecutive_timeouts = 0
-                        if response.positive:
-                            dlen = len(response) - 3
-                            if dlen > 0:
-                                data = response.data[2:]
-                                lstfounds.append((did, dlen, data))
-                                self.logger.debug(
-                                    '[SCANNER] DID %s/%d: found len=%d (%.3fs)',
-                                    hex(tx),
-                                    did,
-                                    dlen,
-                                    time.monotonic() - t0,
-                                )
-                            else:
-                                self.logger.debug(
-                                    '[SCANNER] DID %s/%d: empty positive response, treated as not present (%.3fs)',
-                                    hex(tx),
-                                    did,
-                                    time.monotonic() - t0,
-                                )
-                    except udsoncan.exceptions.NegativeResponseException:
-                        consecutive_timeouts = 0
-                        self.logger.debug(
-                            '[SCANNER] DID %s/%d: not present (%.3fs)', hex(tx), did, time.monotonic() - t0
-                        )
-                    except udsoncan.exceptions.TimeoutException:
-                        consecutive_timeouts += 1
-                        self.logger.debug(
-                            '[SCANNER] DID %s/%d: timeout (%d in a row)', hex(tx), did, consecutive_timeouts
-                        )
-                        if max_consecutive_timeouts and consecutive_timeouts >= max_consecutive_timeouts:
-                            self.logger.warning(
-                                '[SCANNER] ECU %s: %d Timeouts in Folge bei DID %d - Scan abgebrochen (%d DIDs bisher gefunden).',
-                                hex(tx),
-                                consecutive_timeouts,
-                                did,
-                                len(lstfounds),
-                            )
-                            break
-                    except client_module.BusGuardBlocked:
-                        raise
-                    except Exception as e:
-                        self.logger.warning('[SCANNER] DID %s/%d: error %s', hex(tx), did, e)
+                    timed_out = self._probe_did(client, tx, did, lstfounds, t0)
+                    if timed_out is not None:
+                        consecutive_timeouts = consecutive_timeouts + 1 if timed_out else 0
+                    if timed_out and self._too_many_timeouts(
+                        tx, did, consecutive_timeouts, max_consecutive_timeouts, len(lstfounds)
+                    ):
+                        break
 
-                    done = did - startdid + 1
-                    if done % PROGRESS_LOG_EVERY == 0 and done < total:
-                        self.logger.info(
-                            '[SCANNER] ECU %s: %d/%d DIDs geprüft, %d gefunden.', hex(tx), done, total, len(lstfounds)
-                        )
+                    self._log_scan_progress(tx, did - startdid + 1, total, len(lstfounds))
 
                     if delay_ms > 0:
                         time.sleep(delay_ms / 1000.0)
@@ -557,6 +514,62 @@ class Open3EScanner:
 
         self.logger.info('[SCANNER] %d DIDs found on %s.', len(lstfounds), hex(tx))
         return lstfounds
+
+    def _log_scan_progress(self, tx: int, done: int, total: int, found: int) -> None:
+        """Log the progress of a scan every PROGRESS_LOG_EVERY DIDs, not at the end."""
+        if done % PROGRESS_LOG_EVERY == 0 and done < total:
+            self.logger.info('[SCANNER] ECU %s: %d/%d DIDs geprüft, %d gefunden.', hex(tx), done, total, found)
+
+    def _too_many_timeouts(self, tx: int, did: int, in_a_row: int, limit: int, found: int) -> bool:
+        """Log a timeout; True if the scan of the ECU is to be aborted."""
+        self.logger.debug('[SCANNER] DID %s/%d: timeout (%d in a row)', hex(tx), did, in_a_row)
+        if not limit or in_a_row < limit:
+            return False
+        self.logger.warning(
+            '[SCANNER] ECU %s: %d Timeouts in Folge bei DID %d - Scan abgebrochen (%d DIDs bisher gefunden).',
+            hex(tx),
+            in_a_row,
+            did,
+            found,
+        )
+        return True
+
+    def _probe_did(self, client: Any, tx: int, did: int, found: List[Tuple[int, int, bytes]], t0: float) -> bool | None:
+        """
+        Request one DID and append it to *found* if the ECU has it.
+
+        :return: True on a timeout, False if the ECU answered, None on another error
+        """
+        try:
+            response = client.send_request(
+                udsoncan.Request(service=ReadDataByIdentifier, data=did.to_bytes(2, byteorder='big'))
+            )
+            if response.positive:
+                self._add_found(tx, did, response, found, t0)
+        except udsoncan.exceptions.NegativeResponseException:
+            self.logger.debug('[SCANNER] DID %s/%d: not present (%.3fs)', hex(tx), did, time.monotonic() - t0)
+        except udsoncan.exceptions.TimeoutException:
+            return True
+        except client_module.BusGuardBlocked:
+            raise
+        except Exception as e:
+            self.logger.warning('[SCANNER] DID %s/%d: error %s', hex(tx), did, e)
+            return None
+        return False
+
+    def _add_found(self, tx: int, did: int, response: Any, found: List[Tuple[int, int, bytes]], t0: float) -> None:
+        """Append the data of a positive response to *found*, if there is any."""
+        dlen = len(response) - 3
+        if dlen > 0:
+            found.append((did, dlen, response.data[2:]))
+            self.logger.debug('[SCANNER] DID %s/%d: found len=%d (%.3fs)', hex(tx), did, dlen, time.monotonic() - t0)
+        else:
+            self.logger.debug(
+                '[SCANNER] DID %s/%d: empty positive response, treated as not present (%.3fs)',
+                hex(tx),
+                did,
+                time.monotonic() - t0,
+            )
 
     # ~~~~~~~~~~~~~~~~~~~~~~ orchestration ~~~~~~~~~~~~~~~~~~~~~~
 

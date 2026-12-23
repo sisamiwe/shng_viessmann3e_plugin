@@ -8,7 +8,7 @@ import threading
 import time
 from collections import defaultdict
 from pathlib import Path
-from typing import Any, Dict, List, Optional, Tuple
+from typing import Any, Dict, List, Tuple
 
 
 EntryKey = Tuple[Any, Any]
@@ -58,17 +58,17 @@ class DidLogWriter:
         self._snapshot_dirty: bool = False
         self._last_snapshot_save: float = 0.0
         # Ereignislog im Speicher; flush() schreibt es gesammelt
-        self._log_entries: Optional[List[Dict[str, Any]]] = None
+        self._log_entries: List[Dict[str, Any]] | None = None
         self._log_seen: set = set()
         self._log_dirty: bool = False
         # Poll, Nachlesen und Webinterface liefern aus verschiedenen Threads
         self._log_lock = threading.Lock()
 
     @classmethod
-    def supports_did(cls, did_id: Optional[int]) -> bool:
+    def supports_did(cls, did_id: int | None) -> bool:
         return did_id in cls.SUPPORTED_DIDS
 
-    def handle_did_update(self, did_id: int, value: Any, ecu: Optional[int] = None) -> bool:
+    def handle_did_update(self, did_id: int, value: Any, ecu: int | None = None) -> bool:
         """Prüft, ob die DID für das DID-Log relevant ist, und schreibt sie ggf. fort."""
         if value is None or not self.supports_did(did_id):
             return False
@@ -77,7 +77,7 @@ class DidLogWriter:
         return True
 
     @classmethod
-    def _extract_detail_and_level(cls, entry: Dict[str, Any]) -> Tuple[Dict[str, Any], Optional[str]]:
+    def _extract_detail_and_level(cls, entry: Dict[str, Any]) -> Tuple[Dict[str, Any], str | None]:
         for key in cls.DETAIL_KEYS:
             if isinstance(entry.get(key), dict):
                 return entry[key], key
@@ -88,8 +88,8 @@ class DidLogWriter:
 
     @classmethod
     def _normalize_entry(
-        cls, entry: Any, ecu: Optional[int] = None, default_category: Optional[str] = None
-    ) -> Optional[Dict[str, Any]]:
+        cls, entry: Any, ecu: int | None = None, default_category: str | None = None
+    ) -> Dict[str, Any] | None:
         if not isinstance(entry, dict):
             return None
 
@@ -206,7 +206,7 @@ class DidLogWriter:
             self._last_snapshot_save = time.monotonic()
 
     @staticmethod
-    def _local_datetime(timestamp: Any) -> Optional[str]:
+    def _local_datetime(timestamp: Any) -> str | None:
         """Lokale Zeit zu einem Zeitstempel in Millisekunden oder None."""
         if not isinstance(timestamp, (int, float)):
             return None
@@ -220,7 +220,7 @@ class DidLogWriter:
         return 'State' if category == 'Status' else category
 
     @classmethod
-    def _timestamp_text(cls, timestamp: Any) -> Optional[str]:
+    def _timestamp_text(cls, timestamp: Any) -> str | None:
         """Lokale Zeit mit Millisekunden, sofern der Zeitstempel welche hat."""
         text = cls._local_datetime(timestamp)
         if text is None or not timestamp % 1000:
@@ -228,7 +228,7 @@ class DidLogWriter:
         return f'{text}.{int(timestamp % 1000):03d}'
 
     @staticmethod
-    def _parse_timestamp(text: Optional[str]) -> Optional[int]:
+    def _parse_timestamp(text: str | None) -> int | None:
         """Gegenstueck zu _timestamp_text: Zeitstempel in Millisekunden."""
         if text is None:
             return None
@@ -305,7 +305,7 @@ class DidLogWriter:
             entries.append(entry)
         return entries
 
-    def _load_existing_entries(self, path: Path) -> Optional[List[Dict[str, Any]]]:
+    def _load_existing_entries(self, path: Path) -> List[Dict[str, Any]] | None:
         """Liest das Log. None bedeutet: vorhanden, aber nicht lesbar."""
         if not path.exists():
             return []
@@ -384,7 +384,7 @@ class DidLogWriter:
         }
 
     def _process_active_did(
-        self, raw_entries: List[Any], category: str, ecu: Optional[int], ecu_key: int, now_str: str, now_ts: int
+        self, raw_entries: List[Any], category: str, ecu: int | None, ecu_key: int, now_str: str, now_ts: int
     ) -> List[Dict[str, Any]]:
         current_active: Dict[EntryKey, Dict[str, Any]] = {}
         for raw in raw_entries:
@@ -399,27 +399,17 @@ class DidLogWriter:
         hist_map = self._last_hist_ts_by_ecu_cat[ecu_key][category]
         self._active_seen.add((ecu_key, category))
 
-        to_add: List[Dict[str, Any]] = []
-        changed = False
-
-        if not has_prev:
-            changed = bool(current_active)
-            for item in current_active.values():
-                to_add.append(self._build_activated_entry(item, hist_map, now_str, now_ts))
-        else:
-            # neu im aktiven DID -> 'an'
-            for k, item in current_active.items():
-                if k not in prev_active:
-                    changed = True
-                    to_add.append(self._build_activated_entry(item, hist_map, now_str, now_ts))
-
-            # aus dem aktiven DID gefallen -> 'aus'
-            # Ereignis-Zeitstempel bleibt der des Eintrags, damit das 'aus'-Ereignis
-            # mit dem korrespondierenden Historien-Eintrag dedupliziert.
-            for k, item in prev_active.items():
-                if k not in current_active:
-                    changed = True
-                    to_add.append({**item, 'Active': False})
+        # neu im aktiven DID -> 'an' (beim ersten Poll alle)
+        to_add = [
+            self._build_activated_entry(item, hist_map, now_str, now_ts)
+            for k, item in current_active.items()
+            if k not in prev_active
+        ]
+        # aus dem aktiven DID gefallen -> 'aus'
+        # Ereignis-Zeitstempel bleibt der des Eintrags, damit das 'aus'-Ereignis
+        # mit dem korrespondierenden Historien-Eintrag dedupliziert.
+        to_add += [{**item, 'Active': False} for k, item in prev_active.items() if k not in current_active]
+        changed = bool(to_add)
 
         if changed or not has_prev:
             ecu_cats[category] = current_active
@@ -428,7 +418,7 @@ class DidLogWriter:
         return to_add
 
     def _process_history_did(
-        self, raw_entries: List[Any], category: Optional[str], ecu: Optional[int], ecu_key: int
+        self, raw_entries: List[Any], category: str | None, ecu: int | None, ecu_key: int
     ) -> List[Dict[str, Any]]:
         to_add: List[Dict[str, Any]] = []
         # Kategorien-Status für diese ECU.
@@ -443,19 +433,13 @@ class DidLogWriter:
 
             k = self._entry_key(norm)
             if category is not None:
-                # Historien-Zeitstempel pflegen (Referenz für 'an'-Ereignisse des aktiven DIDs).
-                ts = norm.get('Timestamp') or 0
-                prev_ts = self._last_hist_ts_by_ecu_cat[ecu_key][category].get(k, (0, None))[0] or 0
-                if ts >= prev_ts:
-                    self._last_hist_ts_by_ecu_cat[ecu_key][category][k] = (norm.get('Timestamp'), norm.get('DateTime'))
+                self._remember_history_timestamp(ecu_key, category, k, norm)
 
                 # Vor dem ersten aktiven Poll ist der An/Aus-Zustand unbekannt:
                 # noch kein 'aus' protokollieren, sonst Fehlereignisse.
-                if not known:
-                    continue
                 # Solange eine Message im aktiven DID steht, ist sie 'an' und wird
                 # dort behandelt. Nur wenn sie NICHT aktiv ist, ist sie 'aus'.
-                if k in active_keys:
+                if not known or k in active_keys:
                     continue
 
             norm['Active'] = False
@@ -463,7 +447,15 @@ class DidLogWriter:
 
         return to_add
 
-    def write_log_did_entries(self, value: Any, did_id: Optional[int] = None, ecu: Optional[int] = None) -> None:
+    def _remember_history_timestamp(self, ecu_key: int, category: str, k: EntryKey, norm: Dict[str, Any]) -> None:
+        """Keep the newest history timestamp of a message, used for 'on' events of the active DID."""
+        ts = norm.get('Timestamp') or 0
+        hist = self._last_hist_ts_by_ecu_cat[ecu_key][category]
+        prev_ts = hist.get(k, (0, None))[0] or 0
+        if ts >= prev_ts:
+            hist[k] = (norm.get('Timestamp'), norm.get('DateTime'))
+
+    def write_log_did_entries(self, value: Any, did_id: int | None = None, ecu: int | None = None) -> None:
         if not isinstance(value, dict) or not isinstance(value.get('ListEntries'), list):
             return
 
@@ -491,30 +483,41 @@ class DidLogWriter:
                 raw_entries=value['ListEntries'], category=history_category, ecu=ecu, ecu_key=ecu_key
             )
 
-        if not to_add:
+        if not to_add or not self._ensure_log_entries():
             return
 
+        if not self._add_new_entries(to_add) and self._log_path().exists():
+            return
+
+        self._log_entries.sort(key=self._sort_key)
+        self._log_dirty = True
+
+    def _ensure_log_entries(self) -> bool:
+        """Load the existing log once; False if it cannot be read."""
         if self._log_entries is None:
             self._log_entries = self._load_existing_entries(self._log_path())
             if self._log_entries is None:
-                return
+                return False
             self._log_seen = {self._dedup_key(e) for e in self._log_entries}
+        return True
 
+    def _add_new_entries(self, entries: List[Dict[str, Any]]) -> bool:
+        """Append the entries not logged yet; True if there was any."""
         added_any = False
-        for item in to_add:
+        for item in entries:
             key = self._dedup_key(item)
             if key not in self._log_seen:
                 self._log_entries.append(item)
                 self._log_seen.add(key)
                 added_any = True
+        return added_any
 
-        if not added_any and self._log_path().exists():
-            return
-
-        self._log_entries.sort(
-            key=lambda e: (
-                e.get('Timestamp') if isinstance(e.get('Timestamp'), (int, float)) else 0,
-                e.get('DateTime') if isinstance(e.get('DateTime'), str) else '',
-            )
-        )
-        self._log_dirty = True
+    @staticmethod
+    def _sort_key(entry: Dict[str, Any]) -> Tuple[float, str]:
+        """Order of the log: by timestamp, then by date and time."""
+        timestamp, date_time = entry.get('Timestamp'), entry.get('DateTime')
+        if not isinstance(timestamp, (int, float)):
+            timestamp = 0
+        if not isinstance(date_time, str):
+            date_time = ''
+        return timestamp, date_time

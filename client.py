@@ -9,7 +9,7 @@ import shutil
 import subprocess
 import sys
 import threading
-from typing import Any, Callable, Dict, List, Optional, Tuple
+from typing import Any, Callable, Dict, List, Tuple
 
 # WORKAROUND: Blockade von SmartHomeNG durch udsoncan.setup_logging verhindern
 try:
@@ -201,7 +201,7 @@ def open3e_available_version() -> str:
     return OPEN3E_VERSION
 
 
-def open3e_update_available(installed: Optional[str] = None, available: Optional[str] = None) -> bool:
+def open3e_update_available(installed: str | None = None, available: str | None = None) -> bool:
     """True, wenn die installierte open3e-Version älter als die vorgesehene ist."""
     if installed is None:
         installed = _installed_version()
@@ -317,9 +317,9 @@ class Open3EClient:
     def __init__(
         self,
         bus: str = 'can0',
-        devtype: Optional[str] = None,
+        devtype: str | None = None,
         e3_address: int = 0x680,
-        logger: Optional[logging.Logger] = None,
+        logger: logging.Logger | None = None,
     ) -> None:
         """Initialisiert den Open3E-Client.
 
@@ -330,7 +330,7 @@ class Open3EClient:
             logger: Logger-Instanz. Wird bei None automatisch erstellt.
         """
         self.bus_name: str = bus
-        self.devtype: Optional[str] = devtype
+        self.devtype: str | None = devtype
         self.e3_address: int = e3_address
         self.logger: logging.Logger = logger or logging.getLogger('client')
 
@@ -341,11 +341,11 @@ class Open3EClient:
             hex(self.e3_address),
         )
 
-        self.o3e: Optional[O3Eclass] = None
+        self.o3e: O3Eclass | None = None
         self.data_callbacks: List[CallbackType] = []
         self._cb_lock: threading.Lock = threading.Lock()
         self._conn_lock: threading.Lock = threading.Lock()
-        self._cached_list_dids: Optional[Dict[int, Dict[str, Any]]] = None
+        self._cached_list_dids: Dict[int, Dict[str, Any]] | None = None
 
         # Lokaler Datenspeicher: did -> {'value': ..., 'idstr': ...}
         self.data: Dict[int, Dict[str, Any]] = {}
@@ -452,7 +452,7 @@ class Open3EClient:
             except Exception as exc:
                 self.logger.error(f'Fehler im Callback für DID {did_id} ({did_name}): {exc}', exc_info=True)
 
-    def _process_read_result(self, result: Any) -> Optional[Any]:
+    def _process_read_result(self, result: Any) -> Any | None:
         """Verarbeitet ein O3Eclass-Leseergebnis und emittiert Callbacks.
 
         Args:
@@ -515,7 +515,7 @@ class Open3EClient:
                 return any(marker in low for marker in cls._DECODE_MARKERS)
         return False
 
-    def _read_and_emit_raw(self, did: int) -> Optional[Any]:
+    def _read_and_emit_raw(self, did: int) -> Any | None:
         """Liest ein DID roh (hex) und emittiert den Rohwert als Fallback."""
         try:
             raw_val, idstr = self.read_did_raw(did, binary=False)
@@ -529,14 +529,14 @@ class Open3EClient:
         self._emit(did, idstr, raw_val)
         return raw_val
 
-    def bus_hold(self) -> Optional[str]:
+    def bus_hold(self) -> str | None:
         """Meldungstext, solange der Bus-Wächter von open3e das Senden sperrt, sonst None."""
         guard = getattr(self.o3e, 'guard', None)
         if guard is None or not guard.blocked():
             return None
         return str(BusGuardBlocked(guard.status()))
 
-    def read_did(self, did: int) -> Optional[Any]:
+    def read_did(self, did: int) -> Any | None:
         """Liest ein einzelnes DID per UDS, emittiert den Wert und gibt ihn zurueck.
 
         Schlägt die Codec-Dekodierung fehl (z. B. Nicht-UTF-8-Daten), wird nur
@@ -611,24 +611,27 @@ class Open3EClient:
         self.logger.debug('Lese alle DIDs: %d Eintraege', len(data_list))
 
         for item in data_list:
-            if isinstance(item, (tuple, list)) and len(item) >= 3:
-                did, value, idstr = item[:3]
-                if isinstance(idstr, str) and idstr.startswith('ERR/'):
-                    # Decode-Fehler -> Rohwert nachziehen; sonstiger ERR -> überspringen.
-                    probe = (value, idstr, did)
-                    if self._is_decode_error(probe):
-                        self.logger.warning(
-                            f'DID {did}: Dekodierung fehlgeschlagen ({value}); lese Rohwert als Fallback.'
-                        )
-                        self._read_and_emit_raw(did)
-                    else:
-                        self.logger.error(f'Fehler bei DID {did}: {value}')
-                    continue
-                self.data[did] = {'value': value, 'idstr': idstr}
-                self._emit(did, idstr, value)
-            else:
-                self.logger.warning('Unerwartetes DID-Format in readAll: %r', item)
+            self._handle_read_item(item)
         return data_list
+
+    def _handle_read_item(self, item: Any) -> None:
+        """Store and emit one entry of the result of ``readAll``."""
+        if not isinstance(item, (tuple, list)) or len(item) < 3:
+            self.logger.warning('Unerwartetes DID-Format in readAll: %r', item)
+            return
+
+        did, value, idstr = item[:3]
+        if isinstance(idstr, str) and idstr.startswith('ERR/'):
+            # Decode-Fehler -> Rohwert nachziehen; sonstiger ERR -> überspringen.
+            probe = (value, idstr, did)
+            if self._is_decode_error(probe):
+                self.logger.warning(f'DID {did}: Dekodierung fehlgeschlagen ({value}); lese Rohwert als Fallback.')
+                self._read_and_emit_raw(did)
+            else:
+                self.logger.error(f'Fehler bei DID {did}: {value}')
+            return
+        self.data[did] = {'value': value, 'idstr': idstr}
+        self._emit(did, idstr, value)
 
     def read_did_raw(self, did: int, binary: bool = False) -> Tuple[Any, str]:
         """Liest rohe DID-Daten ohne Codec-Decodierung.
@@ -657,8 +660,8 @@ class Open3EClient:
         value: Any,
         raw: bool = False,
         use_service_77: bool = False,
-        sub: Optional[Any] = None,
-        read_ecu: Optional[Any] = None,
+        sub: Any | None = None,
+        read_ecu: Any | None = None,
     ) -> bool:
         """Schreibt einen Wert auf ein DID per UDS.
 
@@ -700,7 +703,7 @@ class Open3EClient:
     # DATENZUGRIFF PER KLARTEXT-NAME (Name-based Access)
     # =========================================================================
 
-    def lookup_did(self, name: str) -> Optional[int]:
+    def lookup_did(self, name: str) -> int | None:
         """Liefert die DID-Nummer zu einem Klartext-Namen oder None.
 
         open3e wertet die Eingabe mit eval() aus, um Zahlen zu verstehen:
@@ -713,7 +716,7 @@ class Open3EClient:
         except ValueError:
             return None
 
-    def read_by_name(self, name: str) -> Optional[Any]:
+    def read_by_name(self, name: str) -> Any | None:
         """Liest einen einzelnen Datenpunkt anhand seines Klartext-Namens.
 
         Args:
@@ -733,7 +736,7 @@ class Open3EClient:
     # METADATEN & INSPEKTION (Schema, Codecs & Cache)
     # =========================================================================
 
-    def describe_did(self, did: int) -> Optional[Dict[str, Any]]:
+    def describe_did(self, did: int) -> Dict[str, Any] | None:
         """Liefert die Struktur einer DID (Sub-Felder, Typen, Einheiten).
 
         Args:
@@ -747,7 +750,7 @@ class Open3EClient:
         get_info = getattr(codec, 'getCodecInfo', None) if codec else None
         return get_info() if callable(get_info) else None
 
-    def describe_by_name(self, name: str) -> Optional[Dict[str, Any]]:
+    def describe_by_name(self, name: str) -> Dict[str, Any] | None:
         """Liefert die Struktur einer DID anhand ihres Klartext-Namens.
 
         Args:
@@ -789,6 +792,6 @@ class Open3EClient:
             self._cached_list_dids = result
             return dict(result)
 
-    def _get_data_identifiers(self) -> Optional[Dict[int, Any]]:
+    def _get_data_identifiers(self) -> Dict[int, Any] | None:
         """Datenpunktliste der verbundenen ECU oder None."""
         return getattr(self.o3e, 'dataIdentifiers', None)
