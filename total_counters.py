@@ -165,6 +165,8 @@ class EnergyTotalizer:
         self._state: Dict[Tuple[int, str], Dict[str, Any]] = {}
         # { (ecu, art) -> letzter berechneter Gesamtstand (kWh) } fuer Summenbildung.
         self._totals: Dict[Tuple[int, str], float] = {}
+        # Staende der Items (aus dem Item-Cache), Untergrenze beim Erstlauf.
+        self._floors: Dict[Tuple[int, str], float] = {}
         # Gesunkene Werte, die noch ein zweites Lesen brauchen.
         self._unconfirmed_drops: set = set()
 
@@ -221,6 +223,15 @@ class EnergyTotalizer:
 
         return None
 
+    def set_floor(self, ecu: int, art: str, value: float) -> None:
+        """Meldet einen frueher erreichten Gesamtstand, z. B. den Item-Wert aus dem Cache.
+
+        Er wirkt nur, wenn fuer den Zaehler nichts gespeichert ist: Der Gesamtzaehler
+        beginnt dann nicht unterhalb dieses Standes.
+        """
+        key = (ecu, art)
+        self._floors[key] = max(value, self._floors.get(key, 0.0))
+
     def flush(self) -> None:
         """Erzwingt das Schreiben eines ausstehenden Zustands (z. B. bei Stop)."""
         if self._dirty:
@@ -271,10 +282,12 @@ class EnergyTotalizer:
         st = self._state.get(key)
 
         if st is None:
-            # Erstlauf: das Vorjahr gehoert zur Basis.
-            st = {'baseline': past, 'current': cur, 'past': past, 'last': 0.0}
+            # Erstlauf: das Vorjahr gehoert zur Basis, nach Verlust der Zustandsdatei
+            # auch alles, was das Item darueber hinaus schon gezaehlt hatte.
+            baseline = max(past, self._floors.get(key, 0.0) - cur)
+            st = {'baseline': baseline, 'current': cur, 'past': past, 'last': 0.0}
             self._state[key] = st
-            self.logger.info('Energie-Gesamtzaehler [%s/ecu=%s] initialisiert (basis=%.1f kWh).', art, ecu, past)
+            self.logger.info('Energie-Gesamtzaehler [%s/ecu=%s] initialisiert (basis=%.1f kWh).', art, ecu, baseline)
         else:
             if st['current'] is None:  # Zustand aus Version 1
                 st['current'] = max(st['last'] - st['baseline'], 0.0)

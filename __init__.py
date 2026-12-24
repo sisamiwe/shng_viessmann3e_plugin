@@ -419,6 +419,10 @@ class Viessmann3E(SmartPlugin):
         self._total_items.setdefault((ecu, art), []).append(item)
         # Fuer 'total' und Einzelarten werden die Aggregat-DIDs der ECU benoetigt.
         self._total_source_ecus.add(ecu)
+        # Summen ergeben sich aus den Einzelarten, nur diese erhalten eine Untergrenze
+        previous = item()
+        if not art.startswith('total_') and isinstance(previous, (int, float)):
+            self.energy_totalizer.set_floor(ecu, art, float(previous))
         self.logger.debug(f'Energie-Gesamtzaehler-Item registriert: {item.property.path} -> ecu={ecu} art={art}')
         return None
 
@@ -430,7 +434,11 @@ class Viessmann3E(SmartPlugin):
                 continue
             for item in items:
                 try:
-                    item(round(float(value), 1), caller=self.get_fullname())
+                    new_value = round(float(value), 1)
+                    # solange noch nicht alle Einzelarten gelesen sind, ist eine Summe zu klein
+                    if art.startswith('total_') and new_value < (item() or 0):
+                        continue
+                    item(new_value, caller=self.get_fullname())
                 except Exception as exc:
                     self.logger.warning(f"Gesamtzaehler-Item '{item.property.path}' setzen fehlgeschlagen: {exc}")
 

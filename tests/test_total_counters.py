@@ -39,6 +39,17 @@ class TestEnergyTotalizer(unittest.TestCase):
     def test_first_read_includes_previous_year(self):
         self.assertEqual(self._read(100.0, 1000.0), {'heating_in': 1100.0, 'total_in': 1100.0})
 
+    def test_lost_state_does_not_start_below_the_item_value(self):
+        self.totalizer.set_floor(ECU, 'heating_in', 2000.0)
+        self.assertEqual(self._read(100.0, 1000.0)['heating_in'], 2000.0)
+        self.assertEqual(self._read(150.0, 1000.0)['heating_in'], 2050.0)
+
+    def test_stored_state_wins_over_the_item_value(self):
+        self._read(100.0, 1000.0)
+        self.totalizer = self._new_totalizer()
+        self.totalizer.set_floor(ECU, 'heating_in', 5000.0)
+        self.assertEqual(self._read(150.0, 1000.0)['heating_in'], 1150.0)
+
     def test_total_follows_current_year(self):
         self._read(100.0, 1000.0)
         self.assertEqual(self._read(150.0, 1000.0)['heating_in'], 1150.0)

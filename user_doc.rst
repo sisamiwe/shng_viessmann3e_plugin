@@ -104,6 +104,10 @@ nötig:
 * Ist ``energy_totals.json`` nicht lesbar, wird die Datei nicht überschrieben
   und die Gesamtzähler bleiben bis zur Korrektur stehen.
 
+Die Items der Struktur ``energy_totals`` haben ``cache: yes``. Fehlt
+``energy_totals.json``, beginnt ein Zähler nicht unter dem Stand seines Items.
+Eigene Items brauchen dafür ebenfalls ``cache: yes``.
+
 Verbrauch und Erzeugung laufen getrennt: eigene Zähler, eigene Baselines, eigene
 Summen. ``total_in`` summiert ausschließlich den Verbrauch, ``total_out``
 ausschließlich die erzeugte Wärme.
@@ -160,6 +164,22 @@ erzeugte Wärme) auf einmal bereit. Die Item-Namen folgen dem Muster
    energie_gesamt:
      _ecu: '...:_ecu1'
      struct: my.vitocal_250a.energy_totals
+
+Gesamtzähler nur mit Items
+--------------------------
+
+Die Struktur ``energy_totals_items`` bildet die Zähler ohne Plugin-Logik und
+ohne ``enable_energy_totals``: Das Unteritem ``jahr`` liest ``CurrentYear``, bei
+jeder Änderung wird der Zuwachs zum Zähler addiert. Beide haben ``cache: yes``.
+
+* Rückgänge, Zuwächse ab 500 kWh und Zuwächse von 0 aus zählen nicht
+  (Jahreswechsel, Fehlwerte, fehlender Cache). Die Zähler beginnen daher bei 0.
+* Beim Jahreswechsel fehlt, was zwischen dem letzten Lesen im alten und dem
+  ersten Lesen im neuen Jahr verbraucht wurde.
+* Einen Startwert bei Bedarf einmal von Hand in das Zähler-Item schreiben.
+
+Sie kann neben ``energy_totals`` an anderer Stelle im Item-Baum verwendet
+werden.
 
 Lokale Datentyp-Erweiterungen (custom_dids.py)
 -----------------------------------------------------

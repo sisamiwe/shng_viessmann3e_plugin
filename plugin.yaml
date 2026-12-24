@@ -368,6 +368,7 @@ item_structs:
 
             viess3e_ecu: '..:_ecu'
             viess3e_total: heating_in
+            cache: yes
             database: '..:_database'
 
         warmwasser_verbrauch:
@@ -375,6 +376,7 @@ item_structs:
             type: num
             viess3e_ecu: '..:_ecu'
             viess3e_total: dhw_in
+            cache: yes
             database: '..:_database'
 
         kuehlen_verbrauch:
@@ -382,6 +384,7 @@ item_structs:
             type: num
             viess3e_ecu: '..:_ecu'
             viess3e_total: cooling_in
+            cache: yes
             database: '..:_database'
 
         gesamt_verbrauch:
@@ -389,6 +392,7 @@ item_structs:
             type: num
             viess3e_ecu: '..:_ecu'
             viess3e_total: total_in
+            cache: yes
             database: '..:_database'
 
         heizen_erzeugung:
@@ -396,6 +400,7 @@ item_structs:
             type: num
             viess3e_ecu: '..:_ecu'
             viess3e_total: heating_out
+            cache: yes
             database: '..:_database'
 
         warmwasser_erzeugung:
@@ -403,6 +408,7 @@ item_structs:
             type: num
             viess3e_ecu: '..:_ecu'
             viess3e_total: dhw_out
+            cache: yes
             database: '..:_database'
 
         kuehlen_erzeugung:
@@ -410,6 +416,7 @@ item_structs:
             type: num
             viess3e_ecu: '..:_ecu'
             viess3e_total: cooling_out
+            cache: yes
             database: '..:_database'
 
         gesamt_erzeugung:
@@ -417,7 +424,138 @@ item_structs:
             type: num
             viess3e_ecu: '..:_ecu'
             viess3e_total: total_out
+            cache: yes
             database: '..:_database'
+
+    energy_totals_items:
+        # =============================================================================
+        # Zweck:
+        #   Gesamtzähler (kWh) allein mit Item-Logik, ohne 'enable_energy_totals'.
+        #   Alternative zu 'energy_totals': Jeder Zähler addiert die Zuwächse des
+        #   Jahreszählers der Heizung. Rückgänge, Sprünge ab 500 kWh und Zuwächse von
+        #   0 aus zählen nicht, der Zähler beginnt daher bei 0.
+        #   Einen Startwert bei Bedarf einmal von Hand in das Item schreiben.
+        #
+        # In der Anwendung zu setzen:
+        #   _ecu
+        #       Relative Referenz auf die ECU.
+        #
+        # Beispiel:
+        #   energie_zaehler:
+        #       _ecu: '...:_ecu1'
+        #       struct: my.vitocal_250a.energy_totals_items
+        # =============================================================================
+        heizen_verbrauch:
+            name: 'Verbrauch Heizenergie gesamt'
+            type: num
+            cache: yes
+            database: '..:_database'
+
+            jahr:
+                name: 'Verbrauch Heizenergie laufendes Jahr'
+                type: num
+                cache: yes
+                viess3e_ecu: '...:_ecu'
+                viess3e_did: '548.CurrentYear'
+                viess3e_read_cycle: 3600
+                on_change: .. = round(sh...() + (value - sh..self.prev_value() if sh..self.prev_value() > 0 and 0 < value - sh..self.prev_value() < 500 else 0), 1)
+
+        warmwasser_verbrauch:
+            name: 'Verbrauch Warmwasserenergie gesamt'
+            type: num
+            cache: yes
+            database: '..:_database'
+
+            jahr:
+                name: 'Verbrauch Warmwasserenergie laufendes Jahr'
+                type: num
+                cache: yes
+                viess3e_ecu: '...:_ecu'
+                viess3e_did: '565.CurrentYear'
+                viess3e_read_cycle: 3600
+                on_change: .. = round(sh...() + (value - sh..self.prev_value() if sh..self.prev_value() > 0 and 0 < value - sh..self.prev_value() < 500 else 0), 1)
+
+        kuehlen_verbrauch:
+            name: 'Verbrauch Kühlenergie gesamt'
+            type: num
+            cache: yes
+            database: '..:_database'
+
+            jahr:
+                name: 'Verbrauch Kühlenergie laufendes Jahr'
+                type: num
+                cache: yes
+                viess3e_ecu: '...:_ecu'
+                viess3e_did: '566.CurrentYear'
+                viess3e_read_cycle: 3600
+                on_change: .. = round(sh...() + (value - sh..self.prev_value() if sh..self.prev_value() > 0 and 0 < value - sh..self.prev_value() < 500 else 0), 1)
+
+        gesamt_verbrauch:
+            name: 'Verbrauch Energie gesamt'
+            type: num
+            cache: yes
+            database: '..:_database'
+            eval: round(sh...heizen_verbrauch() + sh...warmwasser_verbrauch() + sh...kuehlen_verbrauch(), 1)
+            eval_trigger:
+                - '..heizen_verbrauch'
+                - '..warmwasser_verbrauch'
+                - '..kuehlen_verbrauch'
+
+        heizen_erzeugung:
+            name: 'Erzeugung Heizenergie gesamt'
+            type: num
+            cache: yes
+            database: '..:_database'
+
+            jahr:
+                name: 'Erzeugung Heizenergie laufendes Jahr'
+                type: num
+                cache: yes
+                viess3e_ecu: '...:_ecu'
+                viess3e_did: '1211.CurrentYear'
+                viess3e_read_cycle: 3600
+                on_change: .. = round(sh...() + (value - sh..self.prev_value() if sh..self.prev_value() > 0 and 0 < value - sh..self.prev_value() < 500 else 0), 1)
+
+        warmwasser_erzeugung:
+            name: 'Erzeugung Warmwasserenergie gesamt'
+            type: num
+            cache: yes
+            database: '..:_database'
+
+            jahr:
+                name: 'Erzeugung Warmwasserenergie laufendes Jahr'
+                type: num
+                cache: yes
+                viess3e_ecu: '...:_ecu'
+                viess3e_did: '1391.CurrentYear'
+                viess3e_read_cycle: 3600
+                on_change: .. = round(sh...() + (value - sh..self.prev_value() if sh..self.prev_value() > 0 and 0 < value - sh..self.prev_value() < 500 else 0), 1)
+
+        kuehlen_erzeugung:
+            name: 'Erzeugung Kühlenergie gesamt'
+            type: num
+            cache: yes
+            database: '..:_database'
+
+            jahr:
+                name: 'Erzeugung Kühlenergie laufendes Jahr'
+                type: num
+                cache: yes
+                viess3e_ecu: '...:_ecu'
+                viess3e_did: '2529.CurrentYear'
+                viess3e_read_cycle: 3600
+                on_change: .. = round(sh...() + (value - sh..self.prev_value() if sh..self.prev_value() > 0 and 0 < value - sh..self.prev_value() < 500 else 0), 1)
+
+        gesamt_erzeugung:
+            name: 'Erzeugung Wärme gesamt'
+            type: num
+            cache: yes
+            database: '..:_database'
+            eval: round(sh...heizen_erzeugung() + sh...warmwasser_erzeugung() + sh...kuehlen_erzeugung(), 1)
+            eval_trigger:
+                - '..heizen_erzeugung'
+                - '..warmwasser_erzeugung'
+                - '..kuehlen_erzeugung'
 
     energy_meter_three_phase:
         # =============================================================================
