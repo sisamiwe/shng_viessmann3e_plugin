@@ -2,18 +2,14 @@ from __future__ import annotations
 
 """Lokale Datentyp-Erweiterungen/-Ueberschreibungen fuer open3e.
 
-open3e wird per ``git+https://github.com/open3e/open3e.git`` installiert und
-bei Updates erneut geladen. Deshalb wird die Paket-Quelle NICHT gepatcht.
+open3e wird als Paket installiert und per Update ersetzt. Deshalb wird die
+Paket-Quelle NICHT gepatcht.
 Stattdessen werden eigene Codec-Definitionen zur Laufzeit in die
 ``dataIdentifiers``-Instanz einer ``O3Eclass`` geschrieben (Runtime-Overlay).
 
 Das Dict ``o3e.dataIdentifiers`` ist dasselbe Objekt, das open3e als
 ``config['data_identifiers']`` an udsoncan weiterreicht. Ein spaeter
 gesetzter Eintrag wirkt daher sofort auf ``readByDid``/``readAll``.
-
-Die open3e-Importe erfolgen bewusst erst beim Aufbau der Definitionen, damit
-der Import dieses Moduls nicht scheitert, solange open3e noch nicht
-installiert ist (Anlaufphase des Plugins).
 """
 
 import logging

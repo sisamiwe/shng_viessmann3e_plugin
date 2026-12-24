@@ -43,14 +43,12 @@ from collections import defaultdict
 from . import client as client_module
 from .client import (
     Open3EClient,
-    open3e_available,
-    install_open3e_blocking,
-    update_open3e_blocking,
-    reload_open3e,
     open3e_installed_version,
-    open3e_available_version,
+    open3e_latest_release,
     open3e_update_available,
     open3e_restart_required,
+    open3e_required_version,
+    set_open3e_required_version,
     stop_bus_guard,
 )
 from .scanner import Open3EScanner
@@ -64,6 +62,8 @@ from .webif import WebInterface
 """Standarddateiname der Geräte-Konfigurationsdatei."""
 DEFAULT_CONFIG_FILE: str = 'devices.json'
 DEFAULT_CONFIG_VAR_SUB_PATH: str = 'plugin_data'
+"""open3e-Version, mit der zuletzt gescannt wurde."""
+SCAN_VERSION_FILE: str = 'scan_open3e_version.txt'
 
 
 class Viessmann3E(SmartPlugin):
@@ -77,7 +77,7 @@ class Viessmann3E(SmartPlugin):
         ALLOW_MULTIINSTANCE (bool): Flag, ob Mehrfachinstanzen erlaubt sind.
     """
 
-    PLUGIN_VERSION = '0.1.8'
+    PLUGIN_VERSION = '0.2.0'
     ALLOW_MULTIINSTANCE = False
 
     DEFAULT_COB: int = 0x680
@@ -124,25 +124,15 @@ class Viessmann3E(SmartPlugin):
         self._bus_hold_logged: bool = False
         self._deferred_reads: Dict[int, set] = {}
         self._lifecycle_lock = threading.Lock()
-        self._install_lock = threading.Lock()
 
         # Cache für den periodischen open3e-Update-Check
         self._open3e_available_version: str = 'unknown'
         self._open3e_update_available: bool = False
 
-        # open3e ist nicht pip(Sammelinstallation)-fähig und wird bei Bedarf
-        # nach dem Start nachinstalliert. Plugin startet trotzdem (Degraded),
-        # damit das WebIF zur Installation erreichbar bleibt.
-        self.open3e_missing: bool = not open3e_available()
-        if self.open3e_missing:
-            self.logger.warning(
-                'open3e ist nicht installiert. Das Plugin startet ohne Verbindung; '
-                'Installation über das Webinterface auslösen, danach verbindet es sich automatisch.'
-            )
-
         # Config Data Path
         self.config_data_path = Path(self.get_sh().get_vardir()) / DEFAULT_CONFIG_VAR_SUB_PATH / self.get_fullname()
         self.config_data_path.mkdir(parents=True, exist_ok=True)
+        self._scanned_version: str = self._load_scanned_version()
 
         # Init DidLogWriter
         self.did_log_writer = DidLogWriter(config_data_path=self.config_data_path, logger=self.logger)
@@ -183,20 +173,31 @@ class Viessmann3E(SmartPlugin):
 
             self.did_log_writer.convert_log()
 
-            # Ohne open3e kann keine Verbindung aufgebaut werden; das Plugin
-            # bleibt im Degraded-Zustand, bis die Installation ausgelöst wurde.
-            if not open3e_available():
-                self.open3e_missing = True
-                self.logger.warning(
-                    'run(): open3e weiterhin nicht installiert - es wird keine '
-                    'Verbindung aufgebaut. Installation über das Webinterface auslösen.'
-                )
-                return
-            self.open3e_missing = False
-
             self._setup_open3e_update_check()
 
-            if self.devices:
+            # ein Versionswechsel von open3e ändert Datenpunkte, daher vor dem Verbinden neu scannen
+            rescan = bool(self.devices) and self._scanned_version != client_module.LOADED_VERSION
+            scan_allowed = self._scan_attempts < self.SCAN_MAX_ATTEMPTS
+
+            if (rescan or not self.devices) and scan_allowed:
+                if rescan:
+                    self.logger.info(
+                        f'Gerätescan nötig: zuletzt gescannt mit open3e {self._scanned_version}, '
+                        f'geladen ist {client_module.LOADED_VERSION}.'
+                    )
+                # Scan einplanen, Wartezeit wächst mit jedem erfolglosen Versuch
+                delay = self.SCAN_SCHEDULER_DELAY * (1 + self._scan_attempts)
+                next_time = self.shtime.now() + datetime.timedelta(seconds=delay)
+                job_name = f'{self.get_fullname()}: depict_system'
+
+                self.scheduler_add(name=job_name, obj=self.depict_system, next=next_time)
+
+            elif self.devices:
+                if rescan:
+                    self.logger.error(
+                        f'Nach {self._scan_attempts} erfolglosen Scans wird mit den Datenpunkten '
+                        f'von open3e {self._scanned_version} weitergearbeitet.'
+                    )
                 # Verbindung aufbauen
                 self.connect_to_devices()
 
@@ -209,13 +210,6 @@ class Viessmann3E(SmartPlugin):
                 # Initiale Abfrage der konfigurierten DIDs
                 self.poll_data()
 
-            elif self._scan_attempts < self.SCAN_MAX_ATTEMPTS:
-                # Scan einplanen, Wartezeit wächst mit jedem erfolglosen Versuch
-                delay = self.SCAN_SCHEDULER_DELAY * (1 + self._scan_attempts)
-                next_time = self.shtime.now() + datetime.timedelta(seconds=delay)
-                job_name = f'{self.get_fullname()}: depict_system'
-
-                self.scheduler_add(name=job_name, obj=self.depict_system, next=next_time)
             else:
                 self.logger.error(
                     f'Nach {self._scan_attempts} Scans wurden keine E3 Geräte gefunden. '
@@ -591,12 +585,12 @@ class Viessmann3E(SmartPlugin):
 
     def _check_open3e_update(self) -> None:
         """Fragt die verfügbare open3e-Version ab, aktualisiert den Cache und warnt bei Update."""
-        if not self.alive or not open3e_available():
+        if not self.alive:
             return
 
         installed = open3e_installed_version()
-        available = open3e_available_version()
-        update_available = open3e_update_available(installed, available)
+        available = open3e_latest_release()
+        update_available = open3e_update_available(self._open3e_target_version(), available)
 
         if update_available and not self._open3e_update_available:
             self.logger.info(
@@ -1237,7 +1231,7 @@ class Viessmann3E(SmartPlugin):
         own_stop = self._stop_count
 
         try:
-            scanner.depict_system(config_dir)
+            written = scanner.depict_system(config_dir)
         except client_module.BusGuardBlocked as ex:
             self.logger.warning(f'Scan abgebrochen, ein anderes Gerät programmiert am CAN-Bus: {ex}')
         except Exception as ex:
@@ -1245,8 +1239,9 @@ class Viessmann3E(SmartPlugin):
         else:
             # lade die config files neu
             self.devices = self.load_config()
-            if self.devices:
+            if written and self.devices:
                 self._scan_attempts = 0
+                self._save_scanned_version(config_dir)
 
             # prüfe die non-active Items, ob diese nun bedient werden
             self.check_non_active_items()
@@ -1257,6 +1252,29 @@ class Viessmann3E(SmartPlugin):
             if self._stop_count == own_stop:
                 self.logger.warning(f'Plugin {self.get_fullname()} will be resumed.')
                 self.run()
+
+    def _load_scanned_version(self) -> str:
+        """Liefert die open3e-Version des letzten erfolgreichen Scans oder 'unknown'."""
+        try:
+            return (self.config_data_path / SCAN_VERSION_FILE).read_text(encoding='utf-8').strip()
+        except FileNotFoundError:
+            return 'unknown'
+        except OSError as ex:
+            self.logger.warning(f'{SCAN_VERSION_FILE} nicht lesbar: {ex}')
+            return 'unknown'
+
+    def _save_scanned_version(self, config_dir: Path) -> None:
+        """Merkt sich die open3e-Version, mit der gerade gescannt wurde.
+
+        Ein Scan in ein anderes Verzeichnis ändert die genutzte Konfiguration nicht.
+        """
+        if Path(config_dir) != self.config_data_path:
+            return
+        self._scanned_version = client_module.LOADED_VERSION
+        try:
+            (self.config_data_path / SCAN_VERSION_FILE).write_text(self._scanned_version, encoding='utf-8')
+        except OSError as ex:
+            self.logger.warning(f'{SCAN_VERSION_FILE} nicht schreibbar, nach dem Neustart wird erneut gescannt: {ex}')
 
     # =========================================================================
     # ÖFFENTLICHE FUNKTIONEN
@@ -1359,177 +1377,53 @@ class Viessmann3E(SmartPlugin):
             self.logger.error(f"Fehler beim Auslesen von ECU '{ecu}' (DID: {did}): {e}")
             return None
 
-    def install_open3e(self) -> str:
-        """Löst die Installation von open3e in einem Hintergrund-Thread an.
+    def _open3e_target_version(self) -> str:
+        """Version, die nach dem nächsten Neustart läuft: die aus requirements.txt, sonst die installierte."""
+        required = open3e_required_version()
+        return open3e_installed_version() if required == 'unknown' else required
 
-        open3e lässt sich nicht über die shNG-Sammelinstallation beziehen, daher
-        installiert das Plugin es bei Bedarf selbst von GitHub. Die blockierende
-        pip-Installation läuft in einem Worker-Thread; nach Erfolg verbindet sich
-        das Plugin über einen Scheduler-Lauf neu (kein shNG-Neustart nötig).
-
-        Returns:
-            str: Statusmeldung (trift sofort ein, da nicht blockierend).
-        """
-        if open3e_available():
-            return 'open3e ist bereits installiert.'
-
-        if not self._install_lock.acquire(blocking=False):
-            return 'Die Installation von open3e läuft bereits.'
-
-        def _worker() -> None:
-            try:
-                if install_open3e_blocking():
-                    self.logger.info('open3e installiert; Plugin verbindet sich jetzt neu.')
-                    self.scheduler_add(
-                        name=f'{self.get_fullname()}: open3e_installed_run',
-                        obj=self.run,
-                        next=self.shtime.now() + datetime.timedelta(seconds=1),
-                    )
-                else:
-                    self.logger.error('Installation von open3e fehlgeschlagen. Details in der pip-Ausgabe im Log.')
-            except Exception as ex:
-                self.logger.error(f'Fehler bei der open3e-Installation: {ex}', exc_info=True)
-            finally:
-                self._install_lock.release()
-
-        try:
-            threading.Thread(target=_worker, name=f'{self.get_fullname()}-install-open3e', daemon=True).start()
-        except Exception as ex:
-            self._install_lock.release()
-            self.logger.error(f'Installations-Thread konnte nicht gestartet werden: {ex}')
-            return f'Fehler: {ex}'
-
-        return 'Installation von open3e wurde im Hintergrund gestartet.'
-
-    def get_open3e_status(self, check_remote: bool = False) -> Dict[str, Any]:
-        """Liefert den open3e-Installationsstatus für das Webinterface.
-
-        Args:
-            check_remote: True ermittelt die vorgesehene Version neu
-                (Netzwerkzugriff, blockierend) und aktualisiert den Cache.
-                False nutzt den vom Update-Check gepflegten Cache.
+    def get_open3e_status(self) -> Dict[str, Any]:
+        """Liefert den open3e-Status für das Webinterface, ohne Netzwerkzugriff.
 
         Returns:
-            Dict mit missing/installiert/verfügbar/update_available/restart_required.
+            Dict mit installed/available/update_available/restart_required.
         """
-        installed = open3e_installed_version()
-        if check_remote:
-            self._open3e_available_version = open3e_available_version()
         available = self._open3e_available_version
 
         return {
-            'missing': not open3e_available(),
-            'installed': installed,
+            'installed': open3e_installed_version(),
             'available': available,
-            'update_available': open3e_update_available(installed, available),
+            'update_available': open3e_update_available(self._open3e_target_version(), available),
             'restart_required': open3e_restart_required(),
         }
 
     def update_open3e(self) -> str:
-        """Aktualisiert open3e im Hintergrund-Thread auf die verfügbare Version.
+        """Trägt das neueste open3e-Release in requirements.txt ein.
 
-        Nach erfolgreichem pip-Update wird open3e im laufenden Prozess neu
-        geladen (``reload_open3e``). Schlägt der Reload fehl, ist ein Neustart
-        von SmartHomeNG erforderlich, damit die neue Version aktiv wird
-        (siehe ``restart_required``).
+        SmartHomeNG installiert es beim nächsten Start, danach scannt das Plugin
+        die Geräte selbst neu.
 
         Returns:
-            str: Statusmeldung (trift sofort ein, da nicht blockierend).
+            str: Statusmeldung.
         """
-        if not open3e_available():
-            return 'open3e ist nicht installiert - bitte zuerst installieren.'
+        available = open3e_latest_release()
+        if available == 'unknown':
+            return 'Die open3e-Releases sind nicht abrufbar.'
+        self._open3e_available_version = available
 
-        if not self._install_lock.acquire(blocking=False):
-            return 'Es läuft bereits eine open3e-Installation/-Aktualisierung.'
-
-        def _worker() -> None:
-            try:
-                ok, msg = update_open3e_blocking()
-                if ok:
-                    self.logger.info('open3e aktualisiert. (pip: %s)', msg[-300:])
-                    reload_ok, reload_msg = reload_open3e()
-                    self.logger.info(reload_msg)
-                    if not reload_ok:
-                        self.logger.warning(
-                            'open3e-Reload fehlgeschlagen; SmartHomeNG neu starten, '
-                            'damit die neue Version aktiv wird. (siehe restart_required)'
-                        )
-                else:
-                    self.logger.error('Aktualisierung von open3e fehlgeschlagen: %s', msg)
-            except Exception as ex:
-                self.logger.error(f'Fehler bei der open3e-Aktualisierung: {ex}', exc_info=True)
-            finally:
-                self._install_lock.release()
+        target = self._open3e_target_version()
+        if not open3e_update_available(target, available):
+            return f'Kein neueres open3e-Release vorhanden (aktuell: {target}).'
 
         try:
-            threading.Thread(target=_worker, name=f'{self.get_fullname()}-update-open3e', daemon=True).start()
-        except Exception as ex:
-            self._install_lock.release()
-            self.logger.error(f'Aktualisierungs-Thread konnte nicht gestartet werden: {ex}')
+            set_open3e_required_version(available)
+        except (OSError, ValueError) as ex:
+            self.logger.error(f'open3e {available} konnte nicht in requirements.txt eingetragen werden: {ex}')
             return f'Fehler: {ex}'
 
-        return 'Aktualisierung von open3e wurde im Hintergrund gestartet.'
-
-    def update_and_rescan(self) -> str:
-        """Aktualisiert open3e, lädt es neu, startet das Plugin neu und scannt die Geräte.
-
-        Lässt sich nur anstoßen, wenn tatsächlich eine neuere open3e-Version
-        vorgesehen ist (``OPEN3E_VERSION``). Läuft komplett im Hintergrund-Thread; der
-        Aufrufer (WebIF) erhält sofort eine Statusmeldung.
-
-        Ablauf:
-            1. pip-Update auf die verfügbare Version (blockierend im Thread).
-            2. open3e im laufenden Prozess neu laden.
-            3. ``depict_system()``: stoppt das Plugin, scannt den CAN-Bus,
-               lädt die Konfiguration neu und startet das Plugin wieder.
-
-        Returns:
-            str: Statusmeldung (trifft sofort ein, da nicht blockierend).
-        """
-        if not open3e_available():
-            return 'open3e ist nicht installiert - bitte zuerst installieren.'
-
-        installed = open3e_installed_version()
-        available = open3e_available_version()
-        if not open3e_update_available(installed, available):
-            return f'Keine neuere open3e-Version verfügbar (installiert: {installed}).'
-
-        if not self._install_lock.acquire(blocking=False):
-            return 'Es läuft bereits eine open3e-Installation/-Aktualisierung.'
-
-        def _worker() -> None:
-            try:
-                ok, msg = update_open3e_blocking()
-                if not ok:
-                    self.logger.error(f'open3e-Update fehlgeschlagen: {msg[-300:]}')
-                    return
-
-                self.logger.info(f'open3e aktualisiert ({installed} -> {available}).')
-                reload_ok, reload_msg = reload_open3e()
-                self.logger.info(reload_msg)
-                if not reload_ok:
-                    self.logger.warning(
-                        'open3e-Reload fehlgeschlagen; SmartHomeNG neu starten, '
-                        'damit die neue Version vollständig aktiv wird.'
-                    )
-
-                # Scanner/Lifecycle an neue Version anpassen
-                self.scanner = None
-                self._open3e_available_version = available
-                self._open3e_update_available = False
-
-                # stoppt das Plugin, scannt und startet es wieder
-                self.depict_system()
-            except Exception as ex:
-                self.logger.error(f'Fehler bei open3e-Update + Scan: {ex}', exc_info=True)
-            finally:
-                self._install_lock.release()
-
-        try:
-            threading.Thread(target=_worker, name=f'{self.get_fullname()}-update-rescan', daemon=True).start()
-        except Exception as ex:
-            self._install_lock.release()
-            self.logger.error(f'Update+Scan-Thread konnte nicht gestartet werden: {ex}')
-            return f'Fehler: {ex}'
-
-        return f'open3e-Update ({installed} -> {available}) mit Neustart und Gerätescan gestartet.'
+        message = (
+            f'open3e {available} in requirements.txt eingetragen (vorher {target}). SmartHomeNG neu starten, '
+            'dann wird die Version installiert und die Geräte werden neu gescannt.'
+        )
+        self.logger.warning(message)
+        return message

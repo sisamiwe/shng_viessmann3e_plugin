@@ -28,9 +28,6 @@ plugin_translations:
     'Items für diese Instanz definiert': {'de': '=', 'en': 'items defined for this instance'}
 
     'Items':               {'de': '=', 'en': 'Items'}
-    'open3e installieren': {'de': '=', 'en': 'Install open3e'}
-    'open3e von GitHub installieren?': {'de': '=', 'en': 'Install open3e from GitHub?'}
-    'Installiert open3e im Hintergrund, danach verbindet sich das Plugin': {'de': '=', 'en': 'Installs open3e in the background, then the plugin connects'}
     'Pfad':                {'de': '=', 'en': 'Path'}
     'ECU':                 {'de': '=', 'en': 'ECU'}
     'DID':                 {'de': '=', 'en': 'DID'}
@@ -47,14 +44,14 @@ plugin_translations:
     'Datenpunkte (DIDs)':  {'de': '=', 'en': 'Data points (DIDs)'}
     'Name':                {'de': '=', 'en': 'Name'}
     'Geräte scannen':      {'de': '=', 'en': 'Scan devices'}
-    'open3e aktualisieren & scannen':
-                           {'de': '=', 'en': 'Update open3e & scan'}
-    'Neuere open3e-Version: aktualisieren, Plugin neu starten und Geräte scannen':
-                           {'de': '=', 'en': 'Newer open3e version: update, restart plugin and scan devices'}
+    'open3e aktualisieren':  {'de': '=', 'en': 'Update open3e'}
+    'Neustart von SmartHomeNG nötig': {'de': '=', 'en': 'Restart of SmartHomeNG required'}
+    'Neuere open3e-Version eintragen, installiert wird sie beim Neustart von SmartHomeNG':
+                           {'de': '=', 'en': 'Enter the newer open3e version, it is installed when SmartHomeNG restarts'}
     'Neuere open3e-Version verfügbar':
                            {'de': '=', 'en': 'Newer open3e version available'}
-    'Jetzt aktualisieren, Plugin neu starten und Geräte scannen?':
-                           {'de': '=', 'en': 'Update now, restart the plugin and scan the devices?'}
+    'Neue Version eintragen? Installiert wird sie beim Neustart von SmartHomeNG.':
+                           {'de': '=', 'en': 'Enter the new version? It is installed when SmartHomeNG restarts.'}
     'Scannt den CAN-Bus neu nach Geräten und startet das Plugin neu':
                            {'de': '=', 'en': 'Rescan the CAN bus for devices and restart the plugin'}
     'DIDs':                {'de': '=', 'en': 'DIDs'}

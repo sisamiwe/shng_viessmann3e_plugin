@@ -1,40 +1,39 @@
 from __future__ import annotations
 
-import importlib
 import importlib.metadata
 import logging
 import os
 import re
-import shutil
 import subprocess
-import sys
 import threading
+from pathlib import Path
 from typing import Any, Callable, Dict, List, Tuple
 
-# WORKAROUND: Blockade von SmartHomeNG durch udsoncan.setup_logging verhindern
-try:
-    import udsoncan
+import udsoncan
 
-    udsoncan.setup_logging = lambda *args, **kwargs: None
-except ImportError:
-    pass
+# WORKAROUND: Blockade von SmartHomeNG durch udsoncan.setup_logging verhindern (vor open3e)
+udsoncan.setup_logging = lambda *args, **kwargs: None
+
+from open3e import Open3EbusGuard  # noqa: E402
+from open3e.Open3EbusGuard import BusGuardBlocked  # noqa: E402
+from open3e.Open3Eclass import O3Eclass  # noqa: E402
+
+from lib.direct_reference import DirectReference, read_direct_references  # noqa: E402
 
 
 # =============================================================================
-# OPEN3E: INSTALLATION, VERSIONSPRÜFUNG, UPDATE (modulweite Helfer)
+# OPEN3E: VERSIONSPRÜFUNG (modulweite Helfer)
+# Installation und Update übernimmt SmartHomeNG anhand der requirements.txt.
 # =============================================================================
 
 OPEN3E_PACKAGE = 'open3e'
-# Festes Release: neue open3e-Versionen ändern Datenpunkte, daher bewusst anheben.
-OPEN3E_VERSION = '0.9.0'
-OPEN3E_PIP_SPEC = f'git+https://github.com/open3e/open3e.git@v{OPEN3E_VERSION}'
-PIP_TIMEOUT = 300  # Sekunden
+# Quelle und verlangtes Release stehen nur hier
+REQUIREMENTS_FILE = Path(__file__).with_name('requirements.txt')
+GIT_TIMEOUT = 30  # Sekunden
 
 _module_logger = logging.getLogger('client')
-_pip_lock = threading.Lock()  # nie zwei pip-Läufe gleichzeitig
 
 # Lokale Datentyp-Erweiterungen (Runtime-Overlay in O3Eclass.dataIdentifiers).
-# Eigener Import ist unabhängig von open3e und damit in der Anlaufphase sicher.
 # Relativ (Paketkontext) zuerst, absolut als Fallback (Standalone-Aufruf).
 try:
     from .custom_dids import apply_custom_dids
@@ -47,179 +46,103 @@ except ImportError:
             return 0
 
 
-HAS_OPEN3E = False
-O3Eclass = None
-LOADED_VERSION = 'unknown'
+def _open3e_requirement() -> DirectReference | None:
+    """Die Zeile für open3e aus requirements.txt oder None."""
+    try:
+        references = read_direct_references(REQUIREMENTS_FILE)
+    except OSError as exc:
+        _module_logger.warning('%s nicht lesbar: %s', REQUIREMENTS_FILE, exc)
+        return None
+    return next((reference for reference in references if reference.name == OPEN3E_PACKAGE), None)
 
 
-class BusGuardBlocked(Exception):
-    """Platzhalter: open3e vor 0.8.0 kennt den Bus-Wächter nicht.
-
-    Wird beim Import von open3e durch dessen gleichnamige Klasse ersetzt.
-    """
-
-
-def _run_pip_install(spec: str, upgrade: bool = False, timeout: int = PIP_TIMEOUT) -> Tuple[bool, str]:
-    """Führt ``pip install`` mit dem aktuellen Interpreter aus.
-
-    Zentrale Stelle für Erstinstallation und Update. Wirft nie, sondern
-    liefert (Erfolg, Meldung) zurück.
-
-    Args:
-        spec: pip-Spezifikation (z.B. 'git+https://...').
-        upgrade: True fügt ``--upgrade`` hinzu.
-        timeout: Maximale Laufzeit in Sekunden.
-
-    Returns:
-        Tuple (ok, message). Bei Erfolg die pip-Ausgabe, sonst die Fehlermeldung.
-    """
-    if spec.startswith('git+') and shutil.which('git') is None:
-        return False, "git ist nicht installiert (für 'git+https://...' erforderlich)."
-
-    cmd = [sys.executable, '-m', 'pip', 'install', '--disable-pip-version-check', '--no-input']
-    if upgrade:
-        cmd.append('--upgrade')
-    cmd.append(spec)
-
-    # Verhindert, dass git/pip auf eine interaktive Eingabe warten
-    env = dict(os.environ, GIT_TERMINAL_PROMPT='0', PIP_NO_INPUT='1')
-
-    with _pip_lock:
-        try:
-            proc = subprocess.run(cmd, capture_output=True, text=True, timeout=timeout, env=env)
-        except subprocess.TimeoutExpired:
-            return False, f'pip-Timeout nach {timeout}s'
-        except OSError as exc:
-            return False, f'pip konnte nicht gestartet werden: {exc}'
-
-    if proc.returncode != 0:
-        output = (proc.stderr or proc.stdout or '').strip()
-        tail = '\n'.join(output.splitlines()[-15:])
-        hint = ''
-        if 'externally-managed-environment' in output:
-            hint = '\nHinweis: System-Python ohne venv. Bitte in einer virtuellen Umgebung installieren.'
-        return False, f'pip Exit-Code {proc.returncode}:\n{tail}{hint}'
-
-    importlib.invalidate_caches()  # frisch installiertes Paket ohne Neustart auffindbar machen
-    return True, (proc.stdout or '').strip()
-
-
-def _installed_version() -> str:
-    """Liefert die auf der Platte installierte open3e-Version oder 'unknown'."""
+def open3e_installed_version() -> str:
+    """Auf der Platte installierte open3e-Version oder 'unknown'."""
     try:
         return importlib.metadata.version(OPEN3E_PACKAGE)
     except importlib.metadata.PackageNotFoundError:
         return 'unknown'
 
 
-def _try_import_open3e() -> bool:
-    """Versucht, ``O3Eclass`` zu importieren, ohne zu installieren.
+LOADED_VERSION = open3e_installed_version()
+"""Version des in diesen Prozess geladenen open3e."""
 
-    Setzt bei Erfolg die Modul-Globals ``O3Eclass`` und ``HAS_OPEN3E``.
-    Löst weder pip noch Netzwerkzugriff aus und ist damit als Import-Neben-
-    effekt sicher.
 
-    Returns:
-        True, wenn ``O3Eclass`` verfügbar ist.
-    """
-    global O3Eclass, HAS_OPEN3E, BusGuardBlocked
+def _release_tuple(text: str) -> Tuple[int, ...]:
+    m = re.match(r'\d+(?:\.\d+)*', text)
+    return tuple(int(x) for x in m.group().split('.')) if m else ()
 
-    if HAS_OPEN3E:
-        return True
+
+def open3e_latest_release() -> str:
+    """Höchstes Release-Tag im open3e-Repository (Netzwerkzugriff) oder 'unknown'."""
+    requirement = _open3e_requirement()
+    if requirement is None:
+        return 'unknown'
+    env = dict(os.environ, GIT_TERMINAL_PROMPT='0')
     try:
-        from open3e.Open3Eclass import O3Eclass as cls
-    except ImportError:  # schließt ModuleNotFoundError ein
-        return False
-
-    # Auch nach einer Nachinstallation noetig: O3Eclass ruft udsoncan.setup_logging auf
-    import udsoncan
-
-    udsoncan.setup_logging = lambda *args, **kwargs: None
-
-    try:
-        from open3e.Open3EbusGuard import BusGuardBlocked as guard_error
-
-        BusGuardBlocked = guard_error
-    except ImportError:
-        pass
-
-    O3Eclass = cls
-    HAS_OPEN3E = True
-    global LOADED_VERSION
-    LOADED_VERSION = _installed_version()
-    return True
+        proc = subprocess.run(
+            ['git', 'ls-remote', '--tags', '--refs', requirement.base_url],
+            capture_output=True,
+            text=True,
+            timeout=GIT_TIMEOUT,
+            env=env,
+        )
+    except (OSError, subprocess.TimeoutExpired) as exc:
+        _module_logger.debug('open3e-Releases nicht abrufbar: %s', exc)
+        return 'unknown'
+    if proc.returncode != 0:
+        _module_logger.debug('open3e-Releases nicht abrufbar: %s', proc.stderr.strip())
+        return 'unknown'
+    releases = re.findall(r'refs/tags/v(\d+(?:\.\d+)*)$', proc.stdout, re.MULTILINE)
+    return max(releases, key=_release_tuple, default='unknown')
 
 
-def _load_open3e(auto_install: bool = True) -> bool:
-    """Stellt ``O3Eclass`` bereit und installiert open3e bei Bedarf automatisch.
-
-    Blockierend (pip-Lauf bis zu ``PIP_TIMEOUT`` Sekunden); daher nicht im
-    Haupt-/Import-Thread aufrufen, sondern bewusst aus einem Worker-Thread.
-
-    Args:
-        auto_install: True installiert open3e von GitHub, falls es fehlt.
-
-    Returns:
-        True, wenn ``O3Eclass`` verfügbar ist.
-    """
-    if _try_import_open3e():
-        return True
-    if not auto_install:
-        return False
-
-    _module_logger.warning('Open3E nicht gefunden. Versuche automatische Installation von GitHub...')
-    ok, msg = _run_pip_install(OPEN3E_PIP_SPEC)
-    if not ok:
-        _module_logger.error('Automatische Installation von Open3E fehlgeschlagen: %s', msg)
-        return False
-
-    if not _try_import_open3e():
-        _module_logger.error('Open3E installiert, Import aber fehlgeschlagen.')
-        return False
-
-    _module_logger.info('Open3E erfolgreich automatisch installiert und geladen.')
-    return True
-
-
-def open3e_available() -> bool:
-    """Aktueller Status: ist open3e importierbar? Löst keine Installation aus."""
-    return _try_import_open3e()
-
-
-def install_open3e_blocking() -> bool:
-    """Installiert open3e per pip und importiert es. Blockierend – nur im Thread."""
-    return _load_open3e(auto_install=True)
-
-
-def open3e_installed_version() -> str:
-    """Auf der Platte installierte open3e-Version oder 'unknown'."""
-    return _installed_version()
-
-
-def open3e_available_version() -> str:
-    """Von diesem Plugin vorgesehene open3e-Version (kein Netzwerkzugriff)."""
-    return OPEN3E_VERSION
-
-
-def open3e_update_available(installed: str | None = None, available: str | None = None) -> bool:
-    """True, wenn die installierte open3e-Version älter als die vorgesehene ist."""
-    if installed is None:
-        installed = _installed_version()
-    if available is None:
-        available = open3e_available_version()
+def open3e_update_available(installed: str, available: str) -> bool:
+    """True, wenn die installierte open3e-Version älter als die verfügbare ist."""
     if 'unknown' in (installed, available):
         return False
-    return _is_newer(available, installed)
+    return _release_tuple(available) > _release_tuple(installed)
+
+
+def _release_of(requirement: DirectReference | None) -> str:
+    """Version des Release-Tags einer Anforderung oder 'unknown'."""
+    match = re.fullmatch(r'v(\d+(?:\.\d+)*)', (requirement and requirement.ref) or '')
+    return match[1] if match else 'unknown'
+
+
+def open3e_required_version() -> str:
+    """In requirements.txt verlangte open3e-Version oder 'unknown'."""
+    return _release_of(_open3e_requirement())
+
+
+def set_open3e_required_version(version: str) -> None:
+    """Trägt das Release-Tag der Version in requirements.txt ein.
+
+    SmartHomeNG installiert es beim nächsten Start.
+
+    Args:
+        version: Version ohne führendes 'v', z. B. '0.10.0'.
+
+    Raises:
+        OSError: Wenn die Datei nicht gelesen oder geschrieben werden kann.
+        ValueError: Wenn die Datei keine Zeile für open3e mit Release-Tag enthält.
+    """
+    requirement = _open3e_requirement()
+    if _release_of(requirement) == 'unknown':
+        raise ValueError(f'{REQUIREMENTS_FILE} enthält keine Zeile für open3e mit Release-Tag')
+    text = REQUIREMENTS_FILE.read_bytes().decode('utf-8')  # Zeilenenden bleiben erhalten
+    url = requirement.url.replace(f'@{requirement.ref}', f'@v{version}')
+    # erst vollständig schreiben, dann ersetzen
+    temporary = REQUIREMENTS_FILE.with_suffix('.tmp')
+    temporary.write_bytes(text.replace(requirement.url, url).encode('utf-8'))
+    temporary.replace(REQUIREMENTS_FILE)
 
 
 def open3e_restart_required() -> bool:
-    """True, wenn die Platten-Version von der im Speicher geladenen abweicht."""
-    return LOADED_VERSION not in ('unknown', None) and _installed_version() != LOADED_VERSION
-
-
-def update_open3e_blocking() -> Tuple[bool, str]:
-    """Aktualisiert open3e per pip (upgrade). Blockierend – nur im Thread."""
-    return _run_pip_install(OPEN3E_PIP_SPEC, upgrade=True)
+    """True, wenn erst ein Neustart von SmartHomeNG die verlangte oder installierte Version lädt."""
+    if open3e_required_version() not in ('unknown', LOADED_VERSION):
+        return True
+    return open3e_installed_version() != LOADED_VERSION
 
 
 def stop_bus_guard(channel: str) -> None:
@@ -229,76 +152,9 @@ def stop_bus_guard(channel: str) -> None:
     keine öffentliche Funktion. Der Eintrag wird entfernt, damit die nächste
     Verbindung einen neuen Wächter startet.
     """
-    try:
-        from open3e import Open3EbusGuard
-    except ImportError:  # open3e fehlt oder ist älter als 0.8.0
-        return
     guard = getattr(Open3EbusGuard, '_guards', {}).pop(channel, None)
     if guard is not None:
         guard.stop()
-
-
-# Reihenfolge: Abhängigkeiten vor Open3Eclass neu laden.
-_OPEN3E_SUBMODULES = ('Open3Ecodecs', 'Open3Edatapoints', 'Open3Evariants', 'Open3Eenums', 'Open3Eclass')
-
-
-def reload_open3e() -> Tuple[bool, str]:
-    """Lädt das open3e-Paket im laufenden Prozess neu, damit eine per pip
-    aktualisierte Version wirksam wird, ohne SmartHomeNG neu zu starten.
-
-    Schlägt der Reload fehl (z. B. weil Abhängigkeiten hart verdrahtet sind),
-    bleibt die Platten-Version die neue; ein SmartHomeNG-Neustart aktiviert sie
-    dann endgültig (siehe ``open3e_restart_required``).
-
-    Returns:
-        Tuple (ok, message).
-    """
-    global O3Eclass, LOADED_VERSION, HAS_OPEN3E
-
-    if not HAS_OPEN3E:
-        ok = _try_import_open3e()
-        return ok, ('open3e importiert' if ok else 'open3e nicht importierbar')
-
-    try:
-        import importlib
-
-        for sub in _OPEN3E_SUBMODULES:
-            try:
-                importlib.reload(importlib.import_module(f'{OPEN3E_PACKAGE}.{sub}'))
-            except (ImportError, ModuleNotFoundError):
-                continue
-        module = importlib.import_module(f'{OPEN3E_PACKAGE}.Open3Eclass')
-        O3Eclass = module.O3Eclass
-        LOADED_VERSION = _installed_version()
-        return True, f'open3e im Prozess neu geladen ({LOADED_VERSION})'
-    except Exception as exc:  # noqa: BLE001 - bewusst breit für Reload-Fehler
-        return False, f'open3e-Reload fehlgeschlagen, SmartHomeNG-Neustart nötig: {exc}'
-
-
-# Import-Nebeneffekt: rein lesender Import-Versuch, KEIN pip / Netzwerk.
-# Eine etwaige Installation erfolgt bewusst erst über install_open3e_blocking().
-_try_import_open3e()
-
-
-def _release_tuple(text: str) -> Tuple[int, ...]:
-    m = re.match(r'\d+(?:\.\d+)*', text)
-    return tuple(int(x) for x in m.group().split('.')) if m else ()
-
-
-def _is_newer(available: str, installed: str) -> bool:
-    """True, wenn ``available`` neuer ist als ``installed``.
-
-    Verwendet ``packaging``, falls vorhanden, sonst einen einfachen
-    Vergleich der numerischen Release-Segmente. Wirft nie.
-    """
-    try:
-        from packaging.version import Version
-
-        return Version(installed) < Version(available)
-    except ImportError:
-        return _release_tuple(available) > _release_tuple(installed)
-    except Exception:  # InvalidVersion u.ä.
-        return False
 
 
 CallbackType = Callable[[int, str, Any], None]
@@ -366,14 +222,8 @@ class Open3EClient:
         angegebenen Parametern.
 
         Raises:
-            RuntimeError: Wenn open3e nicht installiert/ladbar ist.
             Exception: Wenn die Verbindung nicht hergestellt werden kann.
         """
-        if not _try_import_open3e():
-            raise RuntimeError(
-                'open3e ist nicht installiert oder nicht ladbar (Installation über das Plugin-Webinterface auslösen).'
-            )
-
         self.logger.debug(
             f"Starte O3Eclass für Bus='{self.bus_name}', devtype='{self.devtype}', E3-Adresse={hex(self.e3_address)}"
         )

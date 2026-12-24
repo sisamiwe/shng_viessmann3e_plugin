@@ -77,32 +77,18 @@
     }
   }
 </script>
-{% if open3e_status and open3e_status.missing %}
-<script>
-  function triggerInstall() {
-    if (confirm("{{ _('open3e von GitHub installieren?') }}")) {
-      jQuery.get('install_open3e', function (data) {
-        var text;
-        try { text = JSON.parse(data).message; }
-        catch (e) { text = String(data); }
-        alert(text);
-      });
-    }
-  }
-</script>
-{% endif %}
 {% if open3e_status and open3e_status.update_available %}
 <script>
-  function triggerUpdateScan() {
+  function triggerUpdate() {
     var msg = "{{ _('Neuere open3e-Version verfügbar') }} ({{ open3e_status.installed }} -> {{ open3e_status.available }}).\n"
-            + "{{ _('Jetzt aktualisieren, Plugin neu starten und Geräte scannen?') }}";
+            + "{{ _('Neue Version eintragen? Installiert wird sie beim Neustart von SmartHomeNG.') }}";
     if (confirm(msg)) {
-      jQuery.get('update_scan', function (data) {
+      jQuery.get('update_open3e', function (data) {
         var text;
         try { text = JSON.parse(data).message; }
         catch (e) { text = String(data); }
         alert(text);
-        setTimeout(function () { location.reload(); }, 5000);
+        location.reload();
       });
     }
   }
@@ -241,7 +227,11 @@
             <th class="py-1" scope="row" style="width: 33%;"><strong>{{ _('Items') }}</strong></th>
             <td class="py-1">{{ open3e_item_count }}</td>
             <th class="py-1" scope="row"><strong>{{ _('Open3E-Bibliothek') }}</strong></th>
-            <td class="py-1">{{ p.open3e_client_version }}</td>
+            <td class="py-1">{{ p.open3e_client_version }}
+                {% if open3e_status and open3e_status.restart_required %}
+                    <strong>({{ _('Neustart von SmartHomeNG nötig') }})</strong>
+                {% endif %}
+            </td>
         </tr>
         <tr>
             <th class="py-1" scope="row"><strong>{{ _('Geräte') }}</strong></th>
@@ -265,18 +255,11 @@
             onclick="triggerScan()">
         <i class="fas fa-search"></i>&nbsp;{{ _('Geräte scannen') }}
     </button>
-    {% if open3e_status and open3e_status.missing %}
+    {% if open3e_status and open3e_status.update_available and not open3e_status.restart_required %}
     <button type="button" class="btn btn-shng btn-sm"
-            title="{{ _('Installiert open3e im Hintergrund, danach verbindet sich das Plugin') }}"
-            onclick="triggerInstall()">
-        <i class="fas fa-download"></i>&nbsp;{{ _('open3e installieren') }}
-    </button>
-    {% endif %}
-    {% if open3e_status and open3e_status.update_available %}
-    <button type="button" class="btn btn-shng btn-sm"
-            title="{{ _('Neuere open3e-Version: aktualisieren, Plugin neu starten und Geräte scannen') }}"
-            onclick="triggerUpdateScan()">
-        <i class="fas fa-arrow-circle-up"></i>&nbsp;{{ _('open3e aktualisieren & scannen') }}&nbsp;(v{{ open3e_status.available }})
+            title="{{ _('Neuere open3e-Version eintragen, installiert wird sie beim Neustart von SmartHomeNG') }}"
+            onclick="triggerUpdate()">
+        <i class="fas fa-arrow-circle-up"></i>&nbsp;{{ _('open3e aktualisieren') }}&nbsp;(v{{ open3e_status.available }})
     </button>
     {% endif %}
 {% endblock buttons %}

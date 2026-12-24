@@ -12,52 +12,17 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Any, Dict, List, Tuple
 
+import can
+import isotp
+import open3e.Open3Edatapoints
+import open3e.Open3Eenums
+import udsoncan
+from can.interfaces.socketcan import SocketcanBus
+from udsoncan.client import Client as UdsClient
+from udsoncan.connections import PythonIsoTpConnection
+from udsoncan.services import ReadDataByIdentifier
+
 from . import client as client_module
-
-# CAN/UDS-Stack. Fehlt eine Komponente, soll nicht der Import des ganzen
-# Plugins scheitern, sondern nur der Scan mit einer klaren Meldung.
-HAS_CAN_STACK = False
-HAS_OPEN3E = False
-_CAN_STACK_ERROR = ''
-
-
-def _load_stack() -> None:
-    """Importiert CAN/UDS-Stack und open3e, soweit noch nicht geschehen.
-
-    Laeuft beim Import und erneut vor jedem Scan, damit ein nachtraeglich
-    installiertes open3e ohne Neustart von SmartHomeNG nutzbar ist.
-    """
-    global HAS_CAN_STACK, HAS_OPEN3E, _CAN_STACK_ERROR
-    global udsoncan, can, isotp, open3e, SocketcanBus, UdsClient, PythonIsoTpConnection, ReadDataByIdentifier
-
-    if not HAS_CAN_STACK:
-        try:
-            import udsoncan
-
-            # WORKAROUND: Blockade von SmartHomeNG durch udsoncan.setup_logging verhindern
-            udsoncan.setup_logging = lambda *args, **kwargs: None
-            import can
-            import isotp
-            from can.interfaces.socketcan import SocketcanBus
-            from udsoncan.client import Client as UdsClient
-            from udsoncan.connections import PythonIsoTpConnection
-            from udsoncan.services import ReadDataByIdentifier
-
-            HAS_CAN_STACK = True
-        except Exception as exc:  # ImportError, aber auch Plattformfehler (z.B. kein SocketCAN)
-            _CAN_STACK_ERROR = repr(exc)
-
-    if not HAS_OPEN3E:
-        try:
-            import open3e.Open3Edatapoints
-            import open3e.Open3Eenums
-
-            HAS_OPEN3E = True
-        except Exception:
-            HAS_OPEN3E = False
-
-
-_load_stack()
 
 DEFAULT_STARTCOB = 0x680
 DEFAULT_LASTCOB = 0x6EF
@@ -641,12 +606,6 @@ class Open3EScanner:
 
     # ~~~~~~~~~~~~~~~~~~~~~~ standalone scan helpers ~~~~~~~~~~~~~~~~~~~~~~
 
-    def _ensure_can_stack(self) -> None:
-        """Prüft, ob der CAN/UDS-Stack verfügbar ist, sonst RuntimeError."""
-        _load_stack()
-        if not HAS_CAN_STACK:
-            raise RuntimeError(f'CAN/UDS-Bibliotheken fehlen oder sind nicht ladbar ({_CAN_STACK_ERROR}).')
-
     def discover_ecus(
         self, startcob: int = DEFAULT_STARTCOB, lastcob: int = DEFAULT_LASTCOB, workers: int = DEFAULT_MAX_WORKERS
     ) -> List[EcuInfo]:
@@ -660,15 +619,7 @@ class Open3EScanner:
 
         Returns:
             List[EcuInfo]: Nach ``tx`` sortierte Liste gefundener ECUs.
-
-        Raises:
-            RuntimeError: Wenn der CAN/UDS-Stack fehlt oder ``open3e`` nicht
-                geladen werden kann.
         """
-        self._ensure_can_stack()
-        if not HAS_OPEN3E:
-            raise RuntimeError('Open3E-Paket fehlt; ECUs können nicht zugeordnet werden.')
-
         e3_devices = open3e.Open3Eenums.E3Enums['Devices']
         discovery_workers = min(workers, lastcob - startcob + 1)
         with SharedCanContext(self.bus_name) as shared:
@@ -697,11 +648,7 @@ class Open3EScanner:
 
         Returns:
             List[Tuple[int, int, bytes]]: Gefundene ``(did, dlen, data)``-Einträge.
-
-        Raises:
-            RuntimeError: Wenn der CAN/UDS-Stack fehlt.
         """
-        self._ensure_can_stack()
         with SharedCanContext(self.bus_name) as shared:
             return self.scan_ecu_dids(
                 shared, tx, startdid, lastdid, delay_ms=delay_ms, max_consecutive_timeouts=max_consecutive_timeouts
@@ -719,7 +666,7 @@ class Open3EScanner:
         max_workers: int = DEFAULT_MAX_WORKERS,
         delay_ms: int = DEFAULT_DELAY_MS,
         max_consecutive_timeouts: int = MAX_CONSECUTIVE_TIMEOUTS,
-    ) -> None:
+    ) -> bool:
         """Depict the system by scanning the CAN bus for active ECUs and their DIDs,
         then writing configuration and data files.
 
@@ -735,17 +682,10 @@ class Open3EScanner:
             max_workers: Maximale Anzahl paralleler Threads.
             delay_ms: Pause zwischen zwei DID-Anfragen in Millisekunden.
             max_consecutive_timeouts: Abbruch des DID-Scans einer ECU nach so vielen Timeouts in Folge.
-        """
-        _load_stack()
-        if not HAS_CAN_STACK:
-            self.logger.error(
-                'CAN/UDS-Bibliotheken fehlen oder sind nicht ladbar (%s). Cannot depict system.', _CAN_STACK_ERROR
-            )
-            return
-        if not HAS_OPEN3E:
-            self.logger.error('Open3E package is missing. Cannot depict system.')
-            return
 
+        Returns:
+            bool: True, wenn eine neue devices.json geschrieben wurde.
+        """
         config_dir = Path(config_dir)
         config_dir.mkdir(parents=True, exist_ok=True)
 
@@ -764,7 +704,7 @@ class Open3EScanner:
 
             if not ecus:
                 self.logger.warning('[SCANNER] Keine ECU gefunden. Bestehende Konfiguration bleibt unverändert.')
-                return
+                return False
 
             did_workers = min(max_workers, len(ecus))
             results = self.run_did_scans(
@@ -794,8 +734,9 @@ class Open3EScanner:
             ):
                 written.append(e)
 
+        saved = False
         if written:
-            self.write_devices_json(written, config_dir=config_dir)
+            saved = self.write_devices_json(written, config_dir=config_dir)
         else:
             self.logger.warning('[SCANNER] Keine verwertbaren Ergebnisse. devices.json bleibt unverändert.')
 
@@ -808,3 +749,4 @@ class Open3EScanner:
             len(ecus),
             summary,
         )
+        return saved

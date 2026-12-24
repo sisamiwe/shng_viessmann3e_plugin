@@ -150,30 +150,15 @@ class WebInterface(SmartPluginWebIf):
         return json.dumps({'success': True, 'value': value})
 
     @cherrypy.expose
-    def install_open3e(self):
-        """Trigger the background installation of open3e.
+    def update_open3e(self):
+        """Enter the latest open3e release into requirements.txt.
 
         :return: JSON string ``{"success": bool, "message": str}``.
         """
         try:
-            message = self.plugin.install_open3e()
+            message = self.plugin.update_open3e()
         except Exception as exc:
-            self.logger.error(f'install_open3e: Fehler: {exc}', exc_info=True)
-            return json.dumps({'success': False, 'message': str(exc)})
-        return json.dumps({'success': True, 'message': message})
-
-    @cherrypy.expose
-    def update_scan(self):
-        """Trigger an open3e update, plugin restart and a fresh device scan.
-
-        Starts the combined process in the background and returns immediately.
-
-        :return: JSON string ``{"success": bool, "message": str}``.
-        """
-        try:
-            message = self.plugin.update_and_rescan()
-        except Exception as exc:
-            self.logger.error(f'update_scan: Fehler: {exc}', exc_info=True)
+            self.logger.error(f'update_open3e: Fehler: {exc}', exc_info=True)
             return json.dumps({'success': False, 'message': str(exc)})
         return json.dumps({'success': True, 'message': message})
 

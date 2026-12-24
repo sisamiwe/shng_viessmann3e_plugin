@@ -12,8 +12,8 @@ plugin:
     tester:
     keywords: viessmann  open3e
     state: ready                    # change to ready when done with development
-    version: 0.1.8                  # Plugin version
-    sh_minversion: 2.0.0            # minimum shNG version to use this plugin
+    version: 0.2.0                  # Plugin version
+    sh_minversion: '2.1.0-dev.3'           # minimum shNG version to use this plugin
     py_minversion: 3.12
     multi_instance: false           # plugin supports multi instance
     restartable: true
@@ -48,8 +48,8 @@ parameters:
         type: bool
         default: true
         description:
-            de: 'Prüft einmal täglich, ob die installierte open3e-Version älter als die vom Plugin vorgesehene ist'
-            en: 'Checks once a day whether the installed open3e version is older than the one the plugin expects'
+            de: 'Prüft einmal täglich, ob es ein neueres open3e-Release gibt'
+            en: 'Checks once a day whether there is a newer open3e release'
 
     enable_energy_totals:
         type: bool
@@ -894,20 +894,8 @@ plugin_functions:
                     de: 'DID, optional mit Sub-Pfad (z.B. "318" oder "318.Actual")'
                     en: 'DID, optionally with a sub-path (e.g. "318" or "318.Actual")'
 
-    install_open3e:
-        type: str
-        description:
-            de: 'Installiert die open3e-Bibliothek im Hintergrund und verbindet das Plugin danach neu'
-            en: 'Installs the open3e library in the background and reconnects the plugin afterwards'
-
     update_open3e:
         type: str
         description:
-            de: 'Aktualisiert die open3e-Bibliothek im Hintergrund und lädt sie im laufenden Prozess neu; ein SmartHomeNG-Neustart ist nur nötig, falls der Reload fehlschlägt'
-            en: 'Updates the open3e library in the background and reloads it in the running process; a SmartHomeNG restart is only required if the reload fails'
-
-    update_and_rescan:
-        type: str
-        description:
-            de: 'Aktualisiert open3e (nur wenn eine neuere Version verfügbar ist), lädt die Bibliothek neu, startet das Plugin neu und führt anschließend einen Gerätescan durch'
-            en: 'Updates open3e (only when a newer version is available), reloads the library, restarts the plugin and then runs a device scan'
+            de: 'Trägt das neueste open3e-Release in requirements.txt ein; SmartHomeNG installiert es beim nächsten Start, danach werden die Geräte automatisch neu gescannt'
+            en: 'Enters the latest open3e release into requirements.txt; SmartHomeNG installs it at the next start, the devices are then rescanned automatically'

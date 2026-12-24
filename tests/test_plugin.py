@@ -1,11 +1,12 @@
 """Contract- und Regressionstests fuer priv_viessmann3e."""
 
+import datetime
 import json
-import sys
 import tempfile
 import threading
 import types
 import unittest
+from pathlib import Path
 from unittest import mock
 
 from plugins.priv_viessmann3e import Viessmann3E, client, scanner
@@ -76,11 +77,11 @@ class TestViessmann3E(BasePluginContractTest, YamlPluginContractTest):
         self.assertEqual(self.plugin.get_active_cyclic_items(), [item])
         self.assertEqual(self.plugin.get_active_init_items(), [item])
 
-    def test_webif_install_calls_plugin(self):
+    def test_webif_update_calls_plugin(self):
         webif = WebInterface.__new__(WebInterface)
         webif.plugin = mock.Mock()
-        webif.plugin.install_open3e.return_value = 'gestartet'
-        self.assertEqual(json.loads(webif.install_open3e()), {'success': True, 'message': 'gestartet'})
+        webif.plugin.update_open3e.return_value = 'gestartet'
+        self.assertEqual(json.loads(webif.update_open3e()), {'success': True, 'message': 'gestartet'})
 
 
 class TestNameAccess(unittest.TestCase):
@@ -227,6 +228,7 @@ class TestBackgroundScan(unittest.TestCase):
         self.plugin._scan_lock = threading.Lock()
         self.plugin._scan_attempts = 0
         self.plugin._stop_count = 0
+        self.plugin._save_scanned_version = mock.Mock()
         self.plugin.get_fullname = lambda: 'viessmann'
         self.plugin.load_config = mock.Mock(return_value={})
         self.plugin.check_non_active_items = mock.Mock()
@@ -294,9 +296,7 @@ class TestStopBusGuard(unittest.TestCase):
         guard = mock.Mock()
         module = types.ModuleType('open3e.Open3EbusGuard')
         module._guards = {'can0': guard}
-        package = types.ModuleType('open3e')
-        package.Open3EbusGuard = module
-        with mock.patch.dict(sys.modules, {'open3e': package, 'open3e.Open3EbusGuard': module}):
+        with mock.patch.object(client, 'Open3EbusGuard', module):
             client.stop_bus_guard('can0')
             client.stop_bus_guard('can0')
         guard.stop.assert_called_once_with()
@@ -304,13 +304,125 @@ class TestStopBusGuard(unittest.TestCase):
 
 
 class TestOpen3eVersion(unittest.TestCase):
-    """Installiert wird genau das vorgesehene Release."""
+    """Update-Pruefung und die Anforderung in requirements.txt."""
+
+    def setUp(self):
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        self.requirements = Path(tmp.name) / 'requirements.txt'
+        self.requirements.write_bytes(client.REQUIREMENTS_FILE.read_bytes())
+        patcher = mock.patch.object(client, 'REQUIREMENTS_FILE', self.requirements)
+        patcher.start()
+        self.addCleanup(patcher.stop)
+        self.plugin = Viessmann3E.__new__(Viessmann3E)
+        self.plugin.logger = mock.Mock()
+
+    def test_shipped_requirement_names_a_release(self):
+        self.assertNotEqual(client.open3e_required_version(), 'unknown')
+
+    def test_only_the_tag_of_the_requirement_is_replaced(self):
+        before = self.requirements.read_bytes()
+        old = client.open3e_required_version()
+        client.set_open3e_required_version('99.1.2')
+        self.assertEqual(self.requirements.read_bytes(), before.replace(f'@v{old}'.encode(), b'@v99.1.2'))
+        self.assertEqual(client.open3e_required_version(), '99.1.2')
+        self.assertTrue(client.open3e_restart_required())
+
+    def test_other_requirements_are_left_alone(self):
+        other = b'other @ git+https://example.org/other.git@v1.0\npackaging>=23\n'
+        self.requirements.write_bytes(other + self.requirements.read_bytes())
+        client.set_open3e_required_version('99.0')
+        self.assertTrue(self.requirements.read_bytes().startswith(other))
+        self.assertEqual(client.open3e_required_version(), '99.0')
+
+    def test_file_without_release_tag_is_not_changed(self):
+        self.requirements.write_text('open3e\n', encoding='utf-8')
+        with self.assertRaises(ValueError):
+            client.set_open3e_required_version('99.0')
+        self.assertEqual(self.requirements.read_text(encoding='utf-8'), 'open3e\n')
+
+    def test_update_enters_the_newer_release(self):
+        with mock.patch('plugins.priv_viessmann3e.open3e_latest_release', return_value='99.0'):
+            self.assertIn('neu starten', self.plugin.update_open3e())
+            self.assertEqual(client.open3e_required_version(), '99.0')
+            self.assertIn('Kein neueres', self.plugin.update_open3e())
+
+    def test_update_without_access_to_the_releases_changes_nothing(self):
+        before = self.requirements.read_bytes()
+        with mock.patch('plugins.priv_viessmann3e.open3e_latest_release', return_value='unknown'):
+            self.plugin.update_open3e()
+        self.assertEqual(self.requirements.read_bytes(), before)
+
+    def test_highest_release_tag_is_the_latest_release(self):
+        tags = 'a\trefs/tags/v0.9.1\nb\trefs/tags/v0.10.0\nc\trefs/tags/v0.9.0\nd\trefs/tags/test\n'
+        result = mock.Mock(returncode=0, stdout=tags)
+        with mock.patch.object(client.subprocess, 'run', return_value=result):
+            self.assertEqual(client.open3e_latest_release(), '0.10.0')
+
+    def test_unreachable_repository_offers_no_update(self):
+        with mock.patch.object(client.subprocess, 'run', side_effect=OSError('offline')):
+            self.assertEqual(client.open3e_latest_release(), 'unknown')
+        self.assertFalse(client.open3e_update_available('0.9.0', 'unknown'))
 
     def test_update_is_offered_only_for_older_versions(self):
-        self.assertTrue(client.OPEN3E_PIP_SPEC.endswith(f'@v{client.OPEN3E_VERSION}'))
-        self.assertTrue(client.open3e_update_available('0.8.1'))
-        self.assertFalse(client.open3e_update_available(client.OPEN3E_VERSION))
-        self.assertFalse(client.open3e_update_available('99.0'))
+        self.assertTrue(client.open3e_update_available('0.9.0', '0.10.0'))
+        self.assertFalse(client.open3e_update_available('0.10.0', '0.10.0'))
+
+
+class TestRescanAfterVersionChange(unittest.TestCase):
+    """Nach einem Wechsel der open3e-Version wird vor dem Verbinden gescannt."""
+
+    def setUp(self):
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        self.plugin = Viessmann3E.__new__(Viessmann3E)
+        self.plugin.logger = mock.Mock()
+        self.plugin.config_data_path = Path(tmp.name)
+        self.plugin._scanned_version = self.plugin._load_scanned_version()
+        self.plugin._lifecycle_lock = threading.Lock()
+        self.plugin._scan_attempts = 0
+        self.plugin._scan_lock = threading.Lock()
+        self.plugin._stop_count = 0
+        self.plugin._pause_item = None
+        self.plugin.devices = {ECU: {}}
+        self.plugin.shtime = mock.Mock(now=datetime.datetime.now)
+        self.plugin.translate = mock.Mock()
+        self.plugin.get_fullname = lambda: 'viessmann'
+        self.plugin.did_log_writer = mock.Mock()
+        for name in (
+            '_setup_open3e_update_check',
+            'scheduler_add',
+            'connect_to_devices',
+            'interview_all_ecus',
+            'setup_scheduler',
+            'poll_data',
+            'check_non_active_items',
+        ):
+            setattr(self.plugin, name, mock.Mock())
+        self.plugin.load_config = mock.Mock(return_value={ECU: {}})
+        self.scanner = mock.Mock()
+        self.plugin._get_scanner = mock.Mock(return_value=self.scanner)
+        self.plugin.stop = mock.Mock()
+
+    def test_scan_is_scheduled_instead_of_connecting(self):
+        self.plugin.run()
+        self.plugin.scheduler_add.assert_called_once()
+        self.plugin.connect_to_devices.assert_not_called()
+
+    def test_successful_scan_stores_the_version_and_connects(self):
+        self.scanner.depict_system.return_value = True
+        self.plugin.depict_system(self.plugin.config_data_path)
+        self.assertEqual(self.plugin._load_scanned_version(), client.LOADED_VERSION)
+        self.plugin.connect_to_devices.assert_called_once_with()
+        self.plugin.scheduler_add.assert_not_called()
+
+    def test_failing_scans_are_limited_and_the_old_data_is_used(self):
+        self.scanner.depict_system.return_value = False
+        for _ in range(Viessmann3E.SCAN_MAX_ATTEMPTS):
+            self.plugin.depict_system(self.plugin.config_data_path)
+        self.assertEqual(self.plugin.scheduler_add.call_count, Viessmann3E.SCAN_MAX_ATTEMPTS - 1)
+        self.plugin.connect_to_devices.assert_called_once_with()
+        self.assertEqual(self.plugin._load_scanned_version(), 'unknown')
 
 
 class TestWebIfData(unittest.TestCase):
@@ -337,50 +449,3 @@ class TestWebIfData(unittest.TestCase):
 
     def test_unknown_dataset_is_empty(self):
         self.assertEqual(json.loads(self.webif.get_data_html('log_info')), {})
-
-
-def _fake_modules() -> dict:
-    """Stellvertreter fuer die erst nachtraeglich installierten Pakete."""
-    names = (
-        'udsoncan',
-        'udsoncan.client',
-        'udsoncan.connections',
-        'udsoncan.services',
-        'can',
-        'can.interfaces',
-        'can.interfaces.socketcan',
-        'isotp',
-        'open3e',
-        'open3e.Open3Edatapoints',
-        'open3e.Open3Eenums',
-        'open3e.Open3Eclass',
-    )
-    modules = {name: types.ModuleType(name) for name in names}
-    for name, module in modules.items():
-        parent, _, child = name.rpartition('.')
-        if parent:
-            setattr(modules[parent], child, module)
-    modules['udsoncan'].setup_logging = lambda: 'original'
-    modules['udsoncan.client'].Client = object
-    modules['udsoncan.connections'].PythonIsoTpConnection = object
-    modules['udsoncan.services'].ReadDataByIdentifier = object
-    modules['can.interfaces.socketcan'].SocketcanBus = object
-    modules['open3e.Open3Eclass'].O3Eclass = object
-    return modules
-
-
-class TestLateInstall(unittest.TestCase):
-    """open3e und CAN-Stack werden erst nach dem Plugin-Import installiert."""
-
-    def test_scanner_loads_stack_installed_after_import(self):
-        with mock.patch.dict(sys.modules, _fake_modules()), mock.patch.dict(vars(scanner)):
-            scanner.HAS_CAN_STACK = scanner.HAS_OPEN3E = False
-            scanner.Open3EScanner()._ensure_can_stack()
-            self.assertTrue(scanner.HAS_OPEN3E)
-
-    def test_client_silences_udsoncan_logging_after_late_install(self):
-        modules = _fake_modules()
-        with mock.patch.dict(sys.modules, modules), mock.patch.dict(vars(client)):
-            client.HAS_OPEN3E = False
-            self.assertTrue(client.open3e_available())
-            self.assertIsNone(modules['udsoncan'].setup_logging())

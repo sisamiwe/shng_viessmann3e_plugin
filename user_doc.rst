@@ -12,21 +12,19 @@ Voraussetzungen
 - SmartHomeNG ``sh_minversion`` gemäß ``plugin.yaml``.
 - Ein am Heizungssystem angebundener CAN-Bus (z. B. ``can0``), erreichbar
   über Python-``can`` (``python-can``).
-- Die Bibliothek **open3e**. Ist sie nicht installiert, kann sie über das
-  Webinterface von GitHub installiert bzw. aktualisiert werden
-  (Button **open3e installieren**, siehe auch ``install_open3e`` /
-  ``update_open3e``). Benötigte Python-Pakete
-  sind in ``requirements.txt`` aufgeführt.
-- ``git`` muss installiert sein, wenn open3e von GitHub
-  (``git+https://...``) installiert/aktualisiert wird.
+- Die Bibliothek **open3e**. SmartHomeNG installiert sie beim Start selbst aus
+  GitHub (``requirements.txt``) und startet danach neu. Gelingt das nicht, wird
+  das Plugin nicht geladen; die Ursache steht im Log.
+- ``git`` muss installiert sein.
 
 Funktionsweise
 --------------
 
 1. Beim Start lädt das Plugin die Geräte-Konfiguration
    (``devices.json`` im Plugin-Datenverzeichnis).
-2. Sind keine Geräte bekannt, wird automatisch ein Scan
-   (``depict_system``) des CAN-Busses eingeplant (begrenzt oft).
+2. Sind keine Geräte bekannt oder wurde mit einer anderen open3e-Version
+   gescannt, wird automatisch ein Scan (``depict_system``) des CAN-Busses
+   eingeplant (begrenzt oft).
 3. Gefundene ECUs und deren unterstützte DIDs werden erkannt; passive Items,
    deren ECU/DID jetzt verfügbar ist, werden automatisch aktiviert.
 4. Für jedes konfigurierte Item werden die DIDs gemäß Lesezyklus bzw. beim
@@ -260,20 +258,25 @@ open3e-Client (``client.py``), open3e-Bibliothek und Scanner angezeigt.
 open3e aktualisieren
 --------------------
 
-Das Plugin ist auf ein festes open3e-Release ausgelegt (``OPEN3E_VERSION`` in
-``client.py``, derzeit 0.9.0). Installiert und aktualisiert wird genau dieses,
-neuere Releases werden nicht automatisch gemeldet. Ist eine ältere Version
-installiert, erscheint
-im Webinterface der Button **open3e aktualisieren & scannen**. Er führt
-nacheinander aus:
+``requirements.txt`` nennt ein festes open3e-Release. Gibt es ein neueres,
+erscheint im Webinterface der Button **open3e aktualisieren** (Parameter
+``open3e_update_check``). Ablauf:
 
-1. pip-Update von open3e,
-2. Neuladen der Bibliothek im laufenden Prozess
-   (``reload_open3e``),
-3. Neustart des Plugins mit anschließendem Gerätescan.
+1. Button drücken, das Plugin trägt das Release in ``requirements.txt`` ein.
+2. SmartHomeNG neu starten, dabei wird das Release installiert.
+3. Das Plugin erkennt den Versionswechsel und scannt die Geräte neu.
 
-Schlägt der Reload fehl, wird ein Neustart von SmartHomeNG empfohlen, damit
-die neue Version vollständig aktiv wird.
+Für das Eintragen braucht der SmartHomeNG-Benutzer Schreibrecht im
+Plugin-Verzeichnis. Schlägt die Installation fehl, wird das Plugin nicht
+geladen; dann in ``requirements.txt`` den vorherigen Tag eintragen und neu
+starten. Auf demselben Weg geht es auf eine ältere Version zurück.
+
+Die Version des letzten Scans steht in ``scan_open3e_version.txt`` im
+Plugin-Datenverzeichnis. Scheitern die automatischen Scans, arbeitet das Plugin
+mit den bisherigen Datenpunkten weiter und meldet dies als Fehler.
+
+Neue open3e-Versionen ändern Datenpunkte. Nach einem Update sollten die Items
+daher geprüft werden.
 
 Bus-Wächter
 -----------
@@ -291,5 +294,4 @@ Plugin-Funktionen
 -----------------
 
 Über ``plugin_functions`` (siehe ``plugin.yaml``) stehen u. a. bereit:
-``scan_ecus``, ``scan_did_on_ecu``, ``read_did_at_ecu``, ``install_open3e``,
-``update_open3e`` und ``update_and_rescan``.
+``scan_ecus``, ``scan_did_on_ecu``, ``read_did_at_ecu`` und ``update_open3e``.

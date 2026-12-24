@@ -1,6 +1,4 @@
-# open3e ist nicht regulär per pip (PyPI) installierbar und wird daher NICHT
-# über die von SmartHomeNG gesammelte requirements.txt installiert.
-# Installiert wird open3e über den Button im Webinterface des Plugins aus:
-#   git+https://github.com/open3e/open3e.git (festes Release, siehe OPEN3E_VERSION in client.py)
-# Die CAN/UDS-Abhängigkeiten (python-can, udsoncan, can-isotp) kommen dabei
-# automatisch als Transitiv-Abhängigkeiten von open3e mit.
+# Der Button "open3e aktualisieren" im Webinterface trägt hier das neueste Release ein,
+# installiert wird es von SmartHomeNG beim nächsten Start.
+# python-can, udsoncan und can-isotp kommen als Abhängigkeiten von open3e mit.
+open3e @ git+https://github.com/open3e/open3e.git@v0.10.0
