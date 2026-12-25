@@ -433,7 +433,10 @@ class DidLogWriter:
 
             k = self._entry_key(norm)
             if category is not None:
-                self._remember_history_timestamp(ecu_key, category, k, norm)
+                # Historien-Zeitstempel pflegen (Referenz für 'an'-Ereignisse des aktiven DIDs).
+                hist = self._last_hist_ts_by_ecu_cat[ecu_key][category]
+                if (norm.get('Timestamp') or 0) >= (hist.get(k, (0, None))[0] or 0):
+                    hist[k] = (norm.get('Timestamp'), norm.get('DateTime'))
 
                 # Vor dem ersten aktiven Poll ist der An/Aus-Zustand unbekannt:
                 # noch kein 'aus' protokollieren, sonst Fehlereignisse.
@@ -446,14 +449,6 @@ class DidLogWriter:
             to_add.append(norm)
 
         return to_add
-
-    def _remember_history_timestamp(self, ecu_key: int, category: str, k: EntryKey, norm: Dict[str, Any]) -> None:
-        """Keep the newest history timestamp of a message, used for 'on' events of the active DID."""
-        ts = norm.get('Timestamp') or 0
-        hist = self._last_hist_ts_by_ecu_cat[ecu_key][category]
-        prev_ts = hist.get(k, (0, None))[0] or 0
-        if ts >= prev_ts:
-            hist[k] = (norm.get('Timestamp'), norm.get('DateTime'))
 
     def write_log_did_entries(self, value: Any, did_id: int | None = None, ecu: int | None = None) -> None:
         if not isinstance(value, dict) or not isinstance(value.get('ListEntries'), list):
@@ -483,41 +478,30 @@ class DidLogWriter:
                 raw_entries=value['ListEntries'], category=history_category, ecu=ecu, ecu_key=ecu_key
             )
 
-        if not to_add or not self._ensure_log_entries():
+        if not to_add:
             return
 
-        if not self._add_new_entries(to_add) and self._log_path().exists():
-            return
-
-        self._log_entries.sort(key=self._sort_key)
-        self._log_dirty = True
-
-    def _ensure_log_entries(self) -> bool:
-        """Load the existing log once; False if it cannot be read."""
         if self._log_entries is None:
             self._log_entries = self._load_existing_entries(self._log_path())
             if self._log_entries is None:
-                return False
+                return
             self._log_seen = {self._dedup_key(e) for e in self._log_entries}
-        return True
 
-    def _add_new_entries(self, entries: List[Dict[str, Any]]) -> bool:
-        """Append the entries not logged yet; True if there was any."""
         added_any = False
-        for item in entries:
+        for item in to_add:
             key = self._dedup_key(item)
             if key not in self._log_seen:
                 self._log_entries.append(item)
                 self._log_seen.add(key)
                 added_any = True
-        return added_any
 
-    @staticmethod
-    def _sort_key(entry: Dict[str, Any]) -> Tuple[float, str]:
-        """Order of the log: by timestamp, then by date and time."""
-        timestamp, date_time = entry.get('Timestamp'), entry.get('DateTime')
-        if not isinstance(timestamp, (int, float)):
-            timestamp = 0
-        if not isinstance(date_time, str):
-            date_time = ''
-        return timestamp, date_time
+        if not added_any and self._log_path().exists():
+            return
+
+        self._log_entries.sort(
+            key=lambda e: (
+                e.get('Timestamp') if isinstance(e.get('Timestamp'), (int, float)) else 0,
+                e.get('DateTime') if isinstance(e.get('DateTime'), str) else '',
+            )
+        )
+        self._log_dirty = True

@@ -461,27 +461,22 @@ class Open3EClient:
         self.logger.debug('Lese alle DIDs: %d Eintraege', len(data_list))
 
         for item in data_list:
-            self._handle_read_item(item)
+            if not isinstance(item, (tuple, list)) or len(item) < 3:
+                self.logger.warning('Unerwartetes DID-Format in readAll: %r', item)
+                continue
+
+            did, value, idstr = item[:3]
+            if isinstance(idstr, str) and idstr.startswith('ERR/'):
+                # Decode-Fehler -> Rohwert nachziehen; sonstiger ERR -> überspringen.
+                if self._is_decode_error((value, idstr, did)):
+                    self.logger.warning(f'DID {did}: Dekodierung fehlgeschlagen ({value}); lese Rohwert als Fallback.')
+                    self._read_and_emit_raw(did)
+                else:
+                    self.logger.error(f'Fehler bei DID {did}: {value}')
+                continue
+            self.data[did] = {'value': value, 'idstr': idstr}
+            self._emit(did, idstr, value)
         return data_list
-
-    def _handle_read_item(self, item: Any) -> None:
-        """Store and emit one entry of the result of ``readAll``."""
-        if not isinstance(item, (tuple, list)) or len(item) < 3:
-            self.logger.warning('Unerwartetes DID-Format in readAll: %r', item)
-            return
-
-        did, value, idstr = item[:3]
-        if isinstance(idstr, str) and idstr.startswith('ERR/'):
-            # Decode-Fehler -> Rohwert nachziehen; sonstiger ERR -> überspringen.
-            probe = (value, idstr, did)
-            if self._is_decode_error(probe):
-                self.logger.warning(f'DID {did}: Dekodierung fehlgeschlagen ({value}); lese Rohwert als Fallback.')
-                self._read_and_emit_raw(did)
-            else:
-                self.logger.error(f'Fehler bei DID {did}: {value}')
-            return
-        self.data[did] = {'value': value, 'idstr': idstr}
-        self._emit(did, idstr, value)
 
     def read_did_raw(self, did: int, binary: bool = False) -> Tuple[Any, str]:
         """Liest rohe DID-Daten ohne Codec-Decodierung.
